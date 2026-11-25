@@ -1,0 +1,5 @@
+# Target file: product/etc/build.prop (m2392 NT37290_BOE 1368x3192 @ 560 dpi)
+persist.miui.density_v2=560
+ro.sf.lcd_density=560
+# Status bar tint fix (reference: palazik/HyperOS_OnePlus)
+debug.layered.strategy.phone=99

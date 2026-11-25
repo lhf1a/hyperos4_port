@@ -1,0 +1,5 @@
+# Target file: system_ext/etc/build.prop (SM8550 core allocation for HyperOS 4)
+persist.vendor.display.miui.composer_boost=4-7
+persist.sys.miui_animator_sched.big_prime_cores=3-7
+persist.sys.miui_animator_sched.sched_threads=2
+persist.sys.miui_animator_sched.bigcores=3-6

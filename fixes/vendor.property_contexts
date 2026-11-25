@@ -1,0 +1,27 @@
+# HyperOS 4 cross-brand property_contexts additions for m2392 (Flyme 12.5.1 vendor).
+# Verified against work/flyme12.5.1/fs/vendor/etc/selinux/vendor_property_contexts so
+# zero duplicate prefix lines are appended.
+#
+# Already defined in Flyme 12.5.1 vendor_property_contexts (DO NOT append as duplicates):
+#   - line 49: ro.vendor.audio.   -> u:object_r:vendor_audio_prop:s0
+#   - line 76: ro.vendor.display. -> u:object_r:vendor_display_prop:s0
+#   Note: Flyme grants system_server & surfaceflinger read access on vendor_display_prop;
+#   if HyperOS UI/HAL processes need broader access to ro.vendor.display.*, port_m2392.sh
+#   must either replace line 76 in-place or add a read rule in vendor_sepolicy.cil rather
+#   than appending a duplicate ro.vendor.display. line.
+#   Note: persist.vendor.sys. (line 99, vendor_system_prop) is a shorter prefix; adding
+#   the more specific persist.vendor.sys.fp. prefix below overrides FOD props cleanly
+#   via longest-prefix matching without duplicating persist.vendor.sys.
+
+ro.hardware.fp.               u:object_r:exported_default_prop:s0
+persist.vendor.sys.fp.        u:object_r:exported_default_prop:s0
+ro.vendor.mi_sf.              u:object_r:exported_default_prop:s0
+ro.vendor.fps.                u:object_r:exported_default_prop:s0
+ro.vendor.all_modes.          u:object_r:exported_default_prop:s0
+ro.vendor.touchfeature.       u:object_r:exported_default_prop:s0
+ro.vendor.video_box.          u:object_r:exported_default_prop:s0
+ro.vendor.qos.                u:object_r:exported_default_prop:s0
+ro.vendor.localhbm.           u:object_r:exported_default_prop:s0
+ro.vendor.hbm_backlight.      u:object_r:exported_default_prop:s0
+ro.vendor.soft_backlight.     u:object_r:exported_default_prop:s0
+ro.vendor.colorpick_adjust    u:object_r:exported_default_prop:s0

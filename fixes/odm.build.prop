@@ -1,0 +1,8 @@
+# Target file: odm/etc/build.prop (Flyme 12.5.1 stores odm build.prop under odm/etc/)
+# Xiaomi identity & attestation overrides for HyperOS 4 userspace compatibility.
+ro.product.odm.brand=Xiaomi
+ro.product.odm.manufacturer=Xiaomi
+ro.product.odm.marketname=魅族 20 INFINITY
+ro.product.brand_for_attestation=Xiaomi
+ro.product.manufacturer_for_attestation=Xiaomi
+ro.odm.build.media_performance_class=33

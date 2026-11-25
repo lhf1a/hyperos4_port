@@ -1,0 +1,33 @@
+# Target file: vendor/build.prop (m2392 Flyme 12.5.1 API-33 vendor + HyperOS 4 props)
+# Display / mi_sf (NT37290_BOE 1368x3192 120/60/30 Hz OLED)
+ro.vendor.display.type=oled
+ro.vendor.fps.switch.default=true
+ro.vendor.display.default_fps=60
+ro.vendor.display.dynamic_refresh_rate=120,60,30
+ro.vendor.mi_sf.supported_automode_maxfps_list=60,120
+ro.vendor.mi_sf.support_automode_for_normalfps=true
+ro.vendor.mi_sf.enable_automode_for_maxfps_setting=true
+ro.vendor.mi_sf.support_aidl_display_config=true
+ro.vendor.localhbm.enable=true
+ro.vendor.hbm_backlight.enable=true
+ro.vendor.soft_backlight.enable=true
+ro.vendor.display.fod_monitor_default_fps=120
+ro.surface_flinger.enable_frame_rate_override=false
+sys.displayfeature_hidl=false
+sys.displayfeature.entry.enable=true
+persist.sys.miui_resolution=1368,3192,560
+
+# Optical FOD (Goodix GW9628 HIDL 2.1, no ultrasonic us.target)
+ro.hardware.fp.fod=true
+persist.vendor.sys.fp.vendor=goodix
+persist.vendor.sys.fp.fod.location.X_Y=552,2149
+persist.vendor.sys.fp.fod.size.width_height=264,264
+persist.vendor.sys.fp.fod.delay.fingerdown.ms=20
+
+# TODO(H5): remove early ADB bring-up debug props before daily/release build
+persist.service.adb.enable=1
+persist.service.debuggable=1
+persist.sys.usb.config=mtp,adb
+ro.adb.secure=0
+ro.secure=0
+ro.debuggable=1
