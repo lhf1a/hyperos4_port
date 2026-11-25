@@ -24,6 +24,9 @@ persist.vendor.sys.fp.fod.location.X_Y=552,2149
 persist.vendor.sys.fp.fod.size.width_height=264,264
 persist.vendor.sys.fp.fod.delay.fingerdown.ms=20
 
+# SM8550 has native AArch32 EL0; keep haotian tango32 translator disabled
+ro.vendor.native_32bit=true
+
 # TODO(H5): remove early ADB bring-up debug props before daily/release build
 persist.service.adb.enable=1
 persist.service.debuggable=1

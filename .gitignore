@@ -1,0 +1,11 @@
+stock_erofs/
+work/
+work_build/
+out/
+dl/
+downloads/
+*.img
+*.zip
+*.part
+*.state.json
+__pycache__/
