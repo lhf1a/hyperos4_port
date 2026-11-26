@@ -26,3 +26,6 @@ ro.vendor.hbm_backlight.      u:object_r:exported_default_prop:s0
 ro.vendor.soft_backlight.     u:object_r:exported_default_prop:s0
 ro.vendor.colorpick_adjust    u:object_r:exported_default_prop:s0
 ro.vendor.native_32bit        u:object_r:exported_default_prop:s0
+sys.haptic.                   u:object_r:exported_default_prop:s0
+ro.haptic.                    u:object_r:exported_default_prop:s0
+vendor.perf.dolphin.enable    u:object_r:exported_default_prop:s0

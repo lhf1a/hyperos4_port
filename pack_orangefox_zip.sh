@@ -117,6 +117,7 @@ cp -f "$OUT/vbmeta.img" "$STAGE/images/vbmeta.img"
 cp -f "$OUT/vbmeta_system.img" "$STAGE/images/vbmeta_system.img"
 
 CHUNK_LIST=$(cd "$STAGE" && ls super/super.zst.* | LC_ALL=C sort | tr '\n' ' ')
+SUPER_GIB=$((super_size / 1073741824))
 
 cat > "$STAGE/META-INF/com/google/android/updater-script" <<'USEOF'
 # Dummy file; update-binary is a POSIX shell script.
@@ -166,6 +167,15 @@ for p in vbmeta_a vbmeta_system_a boot_a dtbo_a vendor_boot_a init_boot_a super;
   [ -e "\$BYNAME/\$p" ] || abort "Missing target partition node: \$BYNAME/\$p"
 done
 
+# Pre-flight verify physical super partition can hold the image
+if command -v blockdev >/dev/null 2>&1; then
+  PHYS_SUPER_SZ="\$(blockdev --getsize64 "\$BYNAME/super" 2>/dev/null || echo 0)"
+  ui_print "- Physical super size: \${PHYS_SUPER_SZ} B (image: ${super_size} B / ${SUPER_GIB} GiB)"
+  if [ "\$PHYS_SUPER_SZ" -gt 0 ] && [ "\$PHYS_SUPER_SZ" -lt "${super_size}" ]; then
+    abort "Physical super (\${PHYS_SUPER_SZ} B) is smaller than image (${super_size} B)"
+  fi
+fi
+
 rm -rf "\$WORKDIR"
 mkdir -p "\$WORKDIR"
 unzip -o -j "\$ZIPFILE" "bin/android/zstd" -d "\$WORKDIR" >/dev/null || abort "Failed to extract zstd binary"
@@ -190,7 +200,7 @@ flash_img dtbo_a images/dtbo.img
 flash_img vendor_boot_a images/vendor_boot.img
 flash_img init_boot_a images/init_boot.img
 
-ui_print "- Streaming super.zst chunks -> super (12 GiB, please wait) ..."
+ui_print "- Streaming super.zst chunks -> super (${SUPER_GIB} GiB, please wait) ..."
 (
   for chunk in \$SUPER_CHUNKS; do
     unzip -p "\$ZIPFILE" "\$chunk" || exit 1

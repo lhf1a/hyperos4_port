@@ -27,6 +27,9 @@ persist.vendor.sys.fp.fod.delay.fingerdown.ms=20
 # SM8550 has native AArch32 EL0; keep haotian tango32 translator disabled
 ro.vendor.native_32bit=true
 
+# Disable SM8750 SurfaceFlinger Dolphin plugin (requires AIDL perf2 HAL absent on API-33 vendor)
+vendor.perf.dolphin.enable=false
+
 # TODO(H5): remove early ADB bring-up debug props before daily/release build
 persist.service.adb.enable=1
 persist.service.debuggable=1

@@ -3,3 +3,5 @@ persist.vendor.display.miui.composer_boost=4-7
 persist.sys.miui_animator_sched.big_prime_cores=3-7
 persist.sys.miui_animator_sched.sched_threads=2
 persist.sys.miui_animator_sched.bigcores=3-6
+# Disable Xiaomi OOT millet kernel freezer monitor (absent on mainline Linux 6.18)
+persist.sys.powmillet.enable=false

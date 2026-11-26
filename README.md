@@ -6,7 +6,7 @@
 - **Kernel (Linux 6.18.33)**: Standalone build from `work/m2392_kernel_prep/` + `baizhi958216` (`oss/lineage-24.0-6.18`) + `JiaqiLi404/android_kernel_618_for_sm8550` (`stmvl53l5`, `k618_mi_disp` HBM/FOD bridge, API-33 UAPI shims).
 
 ## Directory Layout
-- `devices/meizu20Inf/device.conf` — Target geometry (`1368x3192`, `560 dpi`), Goodix GW9628 optical FOD coordinates, and `12 GiB` (`12884901888` B) `super` layout constants.
+- `devices/meizu20Inf/device.conf` — Target geometry (`1368x3192`, `560 dpi`), Goodix GW9628 optical FOD coordinates, and stock `8 GiB` (`8589934592` B) `super` layout constants.
 - `fixes/` — Idempotent property and SELinux property-context overlays applied during assembly (`odm/etc/build.prop`, `vendor/build.prop`, `product/etc/build.prop`, `system/system/build.prop`, `system_ext/etc/build.prop`, `vendor_property_contexts`).
 - `lib/erofs_config.py` — EROFS `fs_config` / `file_contexts` synthesizer (from `palazik/HyperOS_OnePlus`).
 

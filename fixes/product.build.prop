@@ -3,3 +3,43 @@ persist.miui.density_v2=560
 ro.sf.lcd_density=560
 # Status bar tint fix (reference: palazik/HyperOS_OnePlus)
 debug.layered.strategy.phone=99
+
+# Meizu 20 INFINITY (m2392) mEngine 179 Hz X-axis LRA <-> Xiaomi HyperOS 4 Haptic 2.0
+sys.haptic.motor=linear
+sys.haptic.version=2.0
+sys.haptic.slide_version=2.0
+sys.haptic.infinitelevel=true
+sys.haptic.dynamiceffect=true
+sys.haptic.dynamiceffect.richtap=true
+sys.haptic.dynamiceffect.richtap.version=1.0
+ro.haptic.vibrate_ex.enabled=true
+ro.haptic.default_level=1
+
+# Xiaomi HapticFeedbackUtil effect ID map (translated to Meizu mEngine HE 1.0 in HAL)
+sys.haptic.tap.normal=0
+sys.haptic.tap.light=2
+sys.haptic.down=10
+sys.haptic.up=11
+sys.haptic.long.press=5
+sys.haptic.flick=12
+sys.haptic.flick.light=13
+sys.haptic.switch=14
+sys.haptic.mesh.heavy=15
+sys.haptic.mesh.normal=16
+sys.haptic.mesh.light=17
+sys.haptic.popup.normal=3
+sys.haptic.popup.light=4
+sys.haptic.pickup=18
+sys.haptic.scroll.edge=19
+sys.haptic.trigger.drawer=20
+sys.haptic.hold=22
+sys.haptic.boundary_spatial=19
+sys.haptic.boundary_time=20
+sys.haptic.button_large=24
+sys.haptic.button_middle=25
+sys.haptic.button_small=26
+sys.haptic.gear_light=27
+sys.haptic.gear_heavy=28
+sys.haptic.keyboard=23
+sys.haptic.alert=1
+sys.haptic.zaxis_switch=14

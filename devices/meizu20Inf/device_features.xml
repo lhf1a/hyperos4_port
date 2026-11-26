@@ -157,7 +157,7 @@
     <!--whether the device supports screen paper mode-->
     <bool name="support_screen_paper_mode">true</bool>
     <!--whether the device supports aod aon mode-->
-    <bool name="support_aod_aon">true</bool>
+    <bool name="support_aod_aon">false</bool>
 <!-- MIUI END -->
 
 <!-- Framework BEGIN -->
@@ -841,6 +841,7 @@
     </string-array>
     <string name="partition_name_path">/dev/block/by-name/</string>
     <!-- END Adapt_MIUIAdaptFrame -->
-    <!-- open keep tp_idle in dim state featrue -->
     <bool name="support_idle_dim">true</bool>
+    <bool name="support_special_localized_aod_brightness">true</bool>
+    <bool name="is_aod_normal_brightness">false</bool>
 </features>
