@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<config>
+    <!-- Disable MiCloud Find Device setup guides, settings UI entries, and prompt
+         receivers by default on m2392 (com.xiaomi.finddevice itself is replaced by
+         our lightweight stub APK returning isOpen=false / isLocked=false).
+         NOTE: Do NOT disable FindDeviceGuidePeriodicNotificationJob or
+         FindDeviceMiServiceGuideNotificationJobService, as MIUICloudService calls
+         JobScheduler.schedule() on them without catching IllegalArgumentException. -->
+    <component-override package="com.miui.cloudservice">
+        <component class="com.miui.cloudservice.ui.FindDeviceSettingsActivity" enabled="false" />
+        <component class="com.miui.cloudservice.ui.MiCloudFindDeviceStatusActivity" enabled="false" />
+        <component class="com.miui.cloudservice.finddevice.FindDeviceGuideActivity" enabled="false" />
+        <component class="com.miui.cloudservice.finddevice.FindDeviceFactoryCheckActivity" enabled="false" />
+        <component class="com.miui.cloudservice.finddevice.FindDeviceGuideNotificationReceiver" enabled="false" />
+        <component class="com.miui.cloudservice.finddevice.FindDeviceGuideNotifcationProvisionCompleteReceiver" enabled="false" />
+        <component class="com.miui.cloudservice.finddevice.FindDeviceFactoryCheckReceiver" enabled="false" />
+    </component-override>
+</config>

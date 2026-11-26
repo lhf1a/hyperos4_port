@@ -1,0 +1,833 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Meizu 20 INFINITY (m2392, Goodix GW9628 HIDL 2.1 + NT37290_BOE Global HBM) <->
+// Xiaomi HyperOS 4 (ITouchFeature + IDisplayFeature) Optical FOD Translation HAL
+//
+// Bridges HyperOS 4 FOD lifecycle (ITouchFeature mode 10, IDisplayFeature mode 17)
+// and Goodix touchscreen events (/dev/input/event* "goodix_ts" EV_KEY 0x272 + MT coords)
+// into Meizu's stock optical fingerprint pipeline:
+//   1) /sys/devices/platform/goodix_ts.0/fod_en & /sys/devices/platform/mx-gs/gesture_control
+//   2) /sys/kernel/display_drivers/{hbm,ofp_press_status,fp_result,panel_status}
+//   3) vendor.xjsd.hardware.fingerprint@2.1::IXjsdFingerprint::sendCustomizedCommand(10, cmd)
+//      (0x647 UI_READY -> scanout settle -> 0x600 FINGER_DOWN -> 0x601 FINGER_UP -> 0x648 UI_DISAPPEAR)
+
+#include <android/binder_ibinder.h>
+#include <android/binder_parcel.h>
+#include <android/binder_status.h>
+#include <android/log.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
+
+#define LOG_TAG "MeizuFodBridge"
+#define ALOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define ALOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+#define ALOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+// ============================================================================
+// Platform LL-NDK (libbinder_ndk.so) & Vendor HIDL (IXjsdFingerprint@2.1) ABI
+// ============================================================================
+struct LibcxxShortString {
+    uint8_t size_x2;
+    char data[23];
+};
+static_assert(sizeof(LibcxxShortString) == 24, "libc++ SSO string size");
+
+// Non-trivial destructors force AArch64 AAPCS indirect result via x8, matching
+// android::sp<T> and android::hardware::Return<int32_t>.
+struct AndroidSp {
+    void *ptr;
+    AndroidSp() : ptr(nullptr) {}
+    ~AndroidSp() {}
+};
+static_assert(sizeof(AndroidSp) == 8, "android::sp size");
+
+struct HidlReturnI32 {
+    uint8_t status[32];
+    int32_t val;
+    uint32_t pad;
+    HidlReturnI32() { memset(this, 0, sizeof(*this)); }
+    ~HidlReturnI32() {}
+};
+static_assert(sizeof(HidlReturnI32) == 40, "Return<int32_t> size");
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wreturn-type-c-linkage"
+extern "C" {
+binder_status_t AServiceManager_addService(AIBinder *binder, const char *instance);
+void ABinderProcess_setThreadPoolMaxThreadCount(uint32_t numThreads);
+void ABinderProcess_startThreadPool(void);
+void ABinderProcess_joinThreadPool(void);
+void AIBinder_markVintfStability(AIBinder *binder);
+
+void _ZN7android8hardware22configureRpcThreadpoolEmb(size_t maxThreads, bool callerWillJoin);
+AndroidSp _ZN6vendor4xjsd8hardware11fingerprint4V2_116IXjsdFingerprint10getServiceERKNSt3__112basic_stringIcNS5_11char_traitsIcEENS5_9allocatorIcEEEEb(
+    const LibcxxShortString *name, bool getStub);
+HidlReturnI32 _ZN6vendor4xjsd8hardware11fingerprint4V2_119BpHwXjsdFingerprint21sendCustomizedCommandEjj(
+    void *self, uint32_t cmd, uint32_t extra);
+}
+#pragma clang diagnostic pop
+
+// ============================================================================
+// Constants
+// ============================================================================
+static const char *kTouchFeatureDescriptor   = "vendor.xiaomi.hw.touchfeature.ITouchFeature";
+static const char *kTouchFeatureInstance     = "vendor.xiaomi.hw.touchfeature.ITouchFeature/default";
+static const char *kDisplayFeatureDescriptor = "vendor.xiaomi.hardware.displayfeature_aidl.IDisplayFeature";
+static const char *kDisplayFeatureInstance   = "vendor.xiaomi.hardware.displayfeature_aidl.IDisplayFeature/default";
+
+// Verified from Flyme 12.5.1 services.jar (VendorMsg.smali) & fingerprint.kalama.so
+static const uint32_t XJSD_CMD_TYPE     = 10;
+static const uint32_t XJSD_FINGER_DOWN  = 0x600; // 1536
+static const uint32_t XJSD_FINGER_UP    = 0x601; // 1537
+static const uint32_t XJSD_UI_READY     = 0x647; // 1607
+static const uint32_t XJSD_UI_DISAPPEAR = 0x648; // 1608
+
+// Sysfs paths (m2392 k618 msm_drm.ko + goodix_ts.ko + mz_gesture_ts.ko)
+static const char *kPathHbm            = "/sys/kernel/display_drivers/hbm";
+static const char *kPathOfpPress       = "/sys/kernel/display_drivers/ofp_press_status";
+static const char *kPathFpResult       = "/sys/kernel/display_drivers/fp_result";
+static const char *kPathPanelStatus    = "/sys/kernel/display_drivers/panel_status";
+static const char *kPathGoodixFodEn    = "/sys/devices/platform/goodix_ts.0/fod_en";
+static const char *kPathGestureControl = "/sys/devices/platform/mx-gs/gesture_control";
+
+// Hardware-exact Optical FOD geometry on 1368x3192 NT37290_BOE
+// (stock Flyme framework-res config_udfps_sensor_props = [684, 2281, 132]):
+static const int32_t kScreenW    = 1368;
+static const int32_t kScreenH    = 3192;
+static const int32_t kFodCenterX = 684;
+static const int32_t kFodCenterY = 2281;
+static const int32_t kFodEnterR2 = 210 * 210;
+static const int32_t kFodExitR2  = 240 * 240;
+
+static const uint16_t kKeyMeizuFod = 0x272; // 626 from goodix_meizu.c
+
+// Timing parameters
+static const int32_t kPanelWakeTimeoutMs = 800;
+static const int32_t kPanelWakePollMs    = 15;
+static const int32_t kPostWakeFrameMs    = 45;
+static const int32_t kHbmSettleNormalMs  = 45;
+static const int32_t kHbmSettleAodMs     = 180;
+static const int32_t kPressWatchdogMs    = 3000;
+
+// ============================================================================
+// Sysfs & Time Utilities
+// ============================================================================
+static bool writeSysfsStr(const char *path, const char *val) {
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+        ALOGW("open(%s) failed: %s", path, strerror(errno));
+        return false;
+    }
+    ssize_t n = write(fd, val, strlen(val));
+    int err = errno;
+    close(fd);
+    if (n < 0) {
+        if (err != EAGAIN) {
+            ALOGW("write(%s, %s) failed: %s", path, val, strerror(err));
+        }
+        return false;
+    }
+    return true;
+}
+
+static bool writeSysfsBin(const char *path, const void *buf, size_t len) {
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    ssize_t n = write(fd, buf, len);
+    close(fd);
+    return n == (ssize_t)len;
+}
+
+static int readSysfsInt(const char *path, int fallback) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return fallback;
+    char buf[32] = {0};
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return fallback;
+    return atoi(buf);
+}
+
+static void addMsToTimespec(struct timespec *ts, int32_t ms) {
+    clock_gettime(CLOCK_MONOTONIC, ts);
+    ts->tv_sec += ms / 1000;
+    ts->tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (ts->tv_nsec >= 1000000000L) {
+        ts->tv_sec += 1;
+        ts->tv_nsec -= 1000000000L;
+    }
+}
+
+static int64_t nowMonotonicMs(void) {
+    struct timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+// ============================================================================
+// IXjsdFingerprint@2.1 Client
+// ============================================================================
+struct XjsdClient {
+    pthread_mutex_t lock;
+    void *svc;
+};
+
+static XjsdClient gXjsd = { PTHREAD_MUTEX_INITIALIZER, nullptr };
+
+static bool xjsdSend(uint32_t extra) {
+    pthread_mutex_lock(&gXjsd.lock);
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (!gXjsd.svc) {
+            LibcxxShortString inst{};
+            inst.size_x2 = 7 << 1;
+            memcpy(inst.data, "default", 8);
+            AndroidSp sp = _ZN6vendor4xjsd8hardware11fingerprint4V2_116IXjsdFingerprint10getServiceERKNSt3__112basic_stringIcNS5_11char_traitsIcEENS5_9allocatorIcEEEEb(&inst, false);
+            gXjsd.svc = sp.ptr;
+            if (!gXjsd.svc) {
+                ALOGW("IXjsdFingerprint::getService(\"default\") returned null");
+                pthread_mutex_unlock(&gXjsd.lock);
+                return false;
+            }
+            ALOGI("Connected to IXjsdFingerprint/default (%p)", gXjsd.svc);
+        }
+
+        HidlReturnI32 ret = _ZN6vendor4xjsd8hardware11fingerprint4V2_119BpHwXjsdFingerprint21sendCustomizedCommandEjj(
+            gXjsd.svc, XJSD_CMD_TYPE, extra);
+        int32_t exc = 0;
+        memcpy(&exc, ret.status, sizeof(exc));
+        if (exc == 0) {
+            pthread_mutex_unlock(&gXjsd.lock);
+            return true;
+        }
+        ALOGW("IXjsdFingerprint call(0x%x) transport error exc=%d; reconnecting", extra, exc);
+        gXjsd.svc = nullptr;
+    }
+    pthread_mutex_unlock(&gXjsd.lock);
+    return false;
+}
+
+// ============================================================================
+// Touch FOD Hardware Control Helpers
+// ============================================================================
+static void setGoodixTpFod(bool enable) {
+    // goodix_meizu.c fod_en_store only toggles FOD_switch_enable (matches stock
+    // m2392 xingji_fod_en_store) so writing it while awake is completely safe.
+    writeSysfsStr(kPathGoodixFodEn, enable ? "1" : "0");
+    if (enable) {
+        uint8_t mask[4] = { 0x00, 0x00, 0x00, 0x81 }; // 0x81000000 LE
+        writeSysfsBin(kPathGestureControl, mask, sizeof(mask));
+    }
+}
+
+// ============================================================================
+// Optical FOD Capture State Machine (Dedicated Worker Thread)
+// ============================================================================
+struct FodState {
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    bool fodActive;
+    bool fingerPressed;
+    bool pressSignaled;
+    bool hbmOn;
+    bool fingerDownSent;
+    uint64_t gen;
+};
+
+static FodState gFod;
+
+static void fodInitState(void) {
+    pthread_mutex_init(&gFod.lock, nullptr);
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&gFod.cond, &attr);
+    pthread_condattr_destroy(&attr);
+    gFod.fodActive = false;
+    gFod.fingerPressed = false;
+    gFod.pressSignaled = false;
+    gFod.hbmOn = false;
+    gFod.fingerDownSent = false;
+    gFod.gen = 0;
+}
+
+static void fodSetActive(bool active, const char *source) {
+    bool changed = false;
+    pthread_mutex_lock(&gFod.lock);
+    if (gFod.fodActive != active) {
+        gFod.fodActive = active;
+        gFod.gen++;
+        changed = true;
+        if (!active) {
+            gFod.fingerPressed = false;
+        }
+        pthread_cond_broadcast(&gFod.cond);
+    }
+    pthread_mutex_unlock(&gFod.lock);
+
+    if (changed) {
+        ALOGI("FOD session %s (source=%s)", active ? "START" : "STOP", source);
+        setGoodixTpFod(active);
+        if (active) {
+            writeSysfsStr(kPathFpResult, "0");
+        } else {
+            writeSysfsStr(kPathFpResult, "1");
+            xjsdSend(XJSD_UI_DISAPPEAR);
+        }
+    }
+}
+
+static void fodSetFingerPressed(bool pressed, const char *source) {
+    pthread_mutex_lock(&gFod.lock);
+    if (gFod.fingerPressed != pressed) {
+        gFod.fingerPressed = pressed;
+        gFod.gen++;
+        if (gFod.fodActive || !pressed) {
+            ALOGI("FOD finger %s (active=%d, source=%s)",
+                  pressed ? "DOWN" : "UP", gFod.fodActive ? 1 : 0, source);
+        }
+        pthread_cond_broadcast(&gFod.cond);
+    }
+    pthread_mutex_unlock(&gFod.lock);
+}
+
+static void fodCleanupCaptureLocked(void) {
+    bool sendUp = gFod.fingerDownSent;
+    bool clearHbm = gFod.hbmOn;
+    bool clearPress = gFod.pressSignaled;
+    gFod.fingerDownSent = false;
+    gFod.hbmOn = false;
+    gFod.pressSignaled = false;
+    pthread_mutex_unlock(&gFod.lock);
+
+    if (sendUp) {
+        xjsdSend(XJSD_FINGER_UP);
+    }
+    if (clearHbm) {
+        writeSysfsStr(kPathHbm, "0");
+    }
+    if (clearPress) {
+        writeSysfsStr(kPathOfpPress, "0");
+    }
+
+    pthread_mutex_lock(&gFod.lock);
+}
+
+// Wait ms while holding gFod.lock; returns true if press/session stayed active on myGen.
+static bool fodWaitLocked(uint64_t myGen, int32_t ms) {
+    struct timespec deadline;
+    addMsToTimespec(&deadline, ms);
+    while (gFod.fodActive && gFod.fingerPressed && gFod.gen == myGen) {
+        int rc = pthread_cond_timedwait(&gFod.cond, &gFod.lock, &deadline);
+        if (rc == ETIMEDOUT) break;
+    }
+    return gFod.fodActive && gFod.fingerPressed && gFod.gen == myGen;
+}
+
+static void *fodWorkerThread(void *) {
+    ALOGI("FOD worker thread started");
+    pthread_mutex_lock(&gFod.lock);
+    for (;;) {
+        while (!(gFod.fodActive && gFod.fingerPressed)) {
+            if (gFod.fingerDownSent || gFod.hbmOn || gFod.pressSignaled) {
+                fodCleanupCaptureLocked();
+                continue;
+            }
+            pthread_cond_wait(&gFod.cond, &gFod.lock);
+        }
+
+        uint64_t myGen = gFod.gen;
+        gFod.pressSignaled = true;
+        pthread_mutex_unlock(&gFod.lock);
+
+        // Step 1: Signal ofp_press_status=1 immediately so MeizuFodSpotlight shows the
+        // pure-white circle (and wakes display via PowerManager if panel_status == 0).
+        writeSysfsStr(kPathOfpPress, "1");
+
+        // Step 2: If panel is completely OFF (panel_status == 0), wait cleanly for display
+        // wakeup before ever touching HBM or Goodix capture.
+        bool wokeFromOff = false;
+        if (readSysfsInt(kPathPanelStatus, 1) == 0) {
+            wokeFromOff = true;
+            ALOGI("Panel OFF on FOD down; waiting up to %dms for wakeup", kPanelWakeTimeoutMs);
+            int64_t wakeDeadline = nowMonotonicMs() + kPanelWakeTimeoutMs;
+            bool panelReady = false;
+            pthread_mutex_lock(&gFod.lock);
+            while (gFod.fodActive && gFod.fingerPressed && gFod.gen == myGen) {
+                pthread_mutex_unlock(&gFod.lock);
+                if (readSysfsInt(kPathPanelStatus, 0) != 0) {
+                    panelReady = true;
+                    pthread_mutex_lock(&gFod.lock);
+                    break;
+                }
+                if (nowMonotonicMs() >= wakeDeadline) {
+                    pthread_mutex_lock(&gFod.lock);
+                    break;
+                }
+                pthread_mutex_lock(&gFod.lock);
+                if (!fodWaitLocked(myGen, kPanelWakePollMs)) {
+                    break;
+                }
+            }
+            if (!panelReady || !(gFod.fodActive && gFod.fingerPressed && gFod.gen == myGen)) {
+                ALOGW("FOD capture aborted before panel ready (ready=%d)", panelReady ? 1 : 0);
+                fodCleanupCaptureLocked();
+                continue;
+            }
+            // Allow first composited frame with spotlight to scan out after panel enable
+            if (!fodWaitLocked(myGen, kPostWakeFrameMs)) {
+                fodCleanupCaptureLocked();
+                continue;
+            }
+            pthread_mutex_unlock(&gFod.lock);
+        }
+
+        // Step 3: Turn on NT37290_BOE Global HBM; abort cleanly if panel went OFF (-EAGAIN)
+        if (!writeSysfsStr(kPathHbm, "1")) {
+            ALOGW("HBM ON rejected (panel not active); aborting capture");
+            pthread_mutex_lock(&gFod.lock);
+            fodCleanupCaptureLocked();
+            continue;
+        }
+        pthread_mutex_lock(&gFod.lock);
+        gFod.hbmOn = true;
+        if (!(gFod.fodActive && gFod.fingerPressed && gFod.gen == myGen)) {
+            fodCleanupCaptureLocked();
+            continue;
+        }
+        pthread_mutex_unlock(&gFod.lock);
+
+        int hbmMode = readSysfsInt(kPathHbm, 1);
+        xjsdSend(XJSD_UI_READY);
+
+        int32_t settleMs = (hbmMode == 2) ? kHbmSettleAodMs : kHbmSettleNormalMs;
+        ALOGI("HBM ON (mode=%d, woke=%d), settle %dms", hbmMode, wokeFromOff ? 1 : 0, settleMs);
+
+        // Step 4: Wait for OLED HBM + highlight scanout, aborting immediately on lift/cancel
+        pthread_mutex_lock(&gFod.lock);
+        if (!fodWaitLocked(myGen, settleMs)) {
+            fodCleanupCaptureLocked();
+            continue;
+        }
+        pthread_mutex_unlock(&gFod.lock);
+
+        // Re-check panel is still active right before triggering Goodix optical exposure
+        if (readSysfsInt(kPathPanelStatus, 0) == 0) {
+            ALOGW("Panel went OFF during HBM settle; aborting FINGER_DOWN");
+            pthread_mutex_lock(&gFod.lock);
+            fodCleanupCaptureLocked();
+            continue;
+        }
+
+        // Step 5: Trigger Goodix GW9628 optical capture
+        pthread_mutex_lock(&gFod.lock);
+        if (!(gFod.fodActive && gFod.fingerPressed && gFod.gen == myGen)) {
+            fodCleanupCaptureLocked();
+            continue;
+        }
+        gFod.fingerDownSent = true;
+        pthread_mutex_unlock(&gFod.lock);
+        xjsdSend(XJSD_FINGER_DOWN);
+
+        // Step 6: Hold HBM until finger lifts, session stops, or 3s safety watchdog expires
+        struct timespec deadline;
+        addMsToTimespec(&deadline, kPressWatchdogMs);
+        pthread_mutex_lock(&gFod.lock);
+        while (gFod.fodActive && gFod.fingerPressed && gFod.gen == myGen) {
+            int rc = pthread_cond_timedwait(&gFod.cond, &gFod.lock, &deadline);
+            if (rc == ETIMEDOUT) {
+                ALOGW("FOD press watchdog (%dms) expired; forcing release", kPressWatchdogMs);
+                gFod.fingerPressed = false;
+                break;
+            }
+        }
+
+        fodCleanupCaptureLocked();
+    }
+    return nullptr;
+}
+
+// ============================================================================
+// Goodix Touchscreen Evdev Monitor Thread
+// ============================================================================
+static int openGoodixTsDevice(int32_t *outMaxX, int32_t *outMaxY) {
+    char path[64];
+    char name[128];
+    for (int i = 0; i < 32; i++) {
+        snprintf(path, sizeof(path), "/dev/input/event%d", i);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        memset(name, 0, sizeof(name));
+        if (ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) >= 0) {
+            if (strstr(name, "goodix_ts") != nullptr) {
+                struct input_absinfo absX{}, absY{};
+                int32_t mx = kScreenW - 1;
+                int32_t my = kScreenH - 1;
+                if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &absX) == 0 && absX.maximum > 0) {
+                    mx = absX.maximum;
+                }
+                if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &absY) == 0 && absY.maximum > 0) {
+                    my = absY.maximum;
+                }
+                *outMaxX = mx;
+                *outMaxY = my;
+                ALOGI("Opened %s (%s), abs_max=(%d, %d)", path, name, mx, my);
+                return fd;
+            }
+        }
+        close(fd);
+    }
+    return -1;
+}
+
+struct TouchSlot {
+    bool active;
+    int32_t x;
+    int32_t y;
+};
+
+static void *evdevMonitorThread(void *) {
+    ALOGI("Goodix evdev monitor thread started");
+    for (;;) {
+        int32_t maxX = kScreenW - 1;
+        int32_t maxY = kScreenH - 1;
+        int fd = openGoodixTsDevice(&maxX, &maxY);
+        if (fd < 0) {
+            usleep(500000);
+            continue;
+        }
+
+        TouchSlot slots[16];
+        memset(slots, 0, sizeof(slots));
+        int curSlot = 0;
+        bool keyFodDown = false;
+        bool coordFodDown = false;
+        bool reportedDown = false;
+
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+
+        for (;;) {
+            int prc = poll(&pfd, 1, -1);
+            if (prc < 0) {
+                if (errno == EINTR) continue;
+                ALOGW("evdev poll error: %s", strerror(errno));
+                break;
+            }
+            if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                ALOGW("evdev hangup/error, reopening");
+                break;
+            }
+
+            struct input_event evs[64];
+            ssize_t bytes = read(fd, evs, sizeof(evs));
+            if (bytes < 0) {
+                if (errno == EAGAIN || errno == EINTR) continue;
+                ALOGW("evdev read error: %s", strerror(errno));
+                break;
+            }
+
+            size_t count = (size_t)bytes / sizeof(struct input_event);
+            for (size_t i = 0; i < count; i++) {
+                const struct input_event &ev = evs[i];
+                if (ev.type == EV_KEY) {
+                    if (ev.code == kKeyMeizuFod) {
+                        keyFodDown = (ev.value != 0);
+                    } else if (ev.code == BTN_TOUCH && ev.value == 0) {
+                        for (int s = 0; s < 16; s++) slots[s].active = false;
+                    }
+                } else if (ev.type == EV_ABS) {
+                    if (ev.code == ABS_MT_SLOT) {
+                        if (ev.value >= 0 && ev.value < 16) curSlot = ev.value;
+                    } else if (ev.code == ABS_MT_TRACKING_ID) {
+                        slots[curSlot].active = (ev.value >= 0);
+                    } else if (ev.code == ABS_MT_POSITION_X) {
+                        slots[curSlot].x = (int32_t)(((int64_t)ev.value * kScreenW) / (maxX + 1));
+                    } else if (ev.code == ABS_MT_POSITION_Y) {
+                        slots[curSlot].y = (int32_t)(((int64_t)ev.value * kScreenH) / (maxY + 1));
+                    }
+                } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
+                    int32_t r2Thresh = coordFodDown ? kFodExitR2 : kFodEnterR2;
+                    bool inZone = false;
+                    for (int s = 0; s < 16; s++) {
+                        if (!slots[s].active) continue;
+                        int32_t dx = slots[s].x - kFodCenterX;
+                        int32_t dy = slots[s].y - kFodCenterY;
+                        if (dx * dx + dy * dy <= r2Thresh) {
+                            inZone = true;
+                            break;
+                        }
+                    }
+
+                    coordFodDown = inZone;
+                    bool nowDown = keyFodDown || coordFodDown;
+                    if (nowDown != reportedDown) {
+                        reportedDown = nowDown;
+                        fodSetFingerPressed(nowDown, keyFodDown ? "key_0x272" : "mt_coord");
+                    }
+                }
+            }
+        }
+        close(fd);
+        fodSetFingerPressed(false, "evdev_closed");
+        usleep(500000);
+    }
+    return nullptr;
+}
+
+// ============================================================================
+// AIDL Helper & Service 1: vendor.xiaomi.hw.touchfeature.ITouchFeature
+// ============================================================================
+static binder_status_t writeOkStatus(AParcel *out) {
+    AStatus *st = AStatus_newOk();
+    binder_status_t ret = AParcel_writeStatusHeader(out, st);
+    AStatus_delete(st);
+    return ret;
+}
+
+enum TouchFeatureTx {
+    TF_GET_MODE_CUR_VALUE        = 1,
+    TF_GET_MODE_DEF_VALUE        = 2,
+    TF_GET_MODE_MAX_VALUE        = 3,
+    TF_GET_MODE_MIN_VALUE        = 4,
+    TF_GET_MODE_VALUES           = 5,
+    TF_GET_TOUCH_EVENT           = 6,
+    TF_MODE_RESET                = 7,
+    TF_SET_MODE_EDGE_VALUE       = 8,
+    TF_SET_MODE_VALUE            = 9,
+    TF_GET_MODE_CUR_VALUE_STRING = 10,
+    TF_GET_MODE_WHITELIST        = 11,
+    TF_REGISTER                  = 12,
+    TF_UNREGISTER                = 13,
+    TF_SET_MODE_PACKAGENAME      = 14,
+    TF_GET_INTERFACE_HASH        = 0x00fffffe,
+    TF_GET_INTERFACE_VERSION     = 0x00ffffff,
+};
+
+static pthread_mutex_t gTouchModeLock = PTHREAD_MUTEX_INITIALIZER;
+static int32_t gTouchModes[64] = {0};
+
+static void *stubOnCreate(void *) { return nullptr; }
+static void stubOnDestroy(void *) {}
+
+static binder_status_t touchFeatureOnTransact(
+        AIBinder *, transaction_code_t code, const AParcel *in, AParcel *out) {
+    switch (code) {
+        case TF_GET_MODE_CUR_VALUE: {
+            int32_t touchId = 0, mode = 0;
+            (void)AParcel_readInt32(in, &touchId);
+            (void)AParcel_readInt32(in, &mode);
+            int32_t val = 0;
+            pthread_mutex_lock(&gTouchModeLock);
+            if (mode >= 0 && mode < 64) val = gTouchModes[mode];
+            pthread_mutex_unlock(&gTouchModeLock);
+            binder_status_t st = writeOkStatus(out);
+            return st == STATUS_OK ? AParcel_writeInt32(out, val) : st;
+        }
+
+        case TF_GET_MODE_DEF_VALUE:
+        case TF_GET_MODE_MIN_VALUE: {
+            binder_status_t st = writeOkStatus(out);
+            return st == STATUS_OK ? AParcel_writeInt32(out, 0) : st;
+        }
+
+        case TF_GET_MODE_MAX_VALUE: {
+            binder_status_t st = writeOkStatus(out);
+            return st == STATUS_OK ? AParcel_writeInt32(out, 1) : st;
+        }
+
+        case TF_GET_MODE_VALUES: {
+            int32_t touchId = 0, mode = 0;
+            (void)AParcel_readInt32(in, &touchId);
+            (void)AParcel_readInt32(in, &mode);
+            int32_t cur = 0;
+            pthread_mutex_lock(&gTouchModeLock);
+            if (mode >= 0 && mode < 64) cur = gTouchModes[mode];
+            pthread_mutex_unlock(&gTouchModeLock);
+            int32_t vals[4] = { cur, 0, 1, 0 };
+            binder_status_t st = writeOkStatus(out);
+            return st == STATUS_OK ? AParcel_writeInt32Array(out, vals, 4) : st;
+        }
+
+        case TF_GET_TOUCH_EVENT:
+        case TF_GET_MODE_CUR_VALUE_STRING:
+        case TF_GET_MODE_WHITELIST: {
+            binder_status_t st = writeOkStatus(out);
+            return st == STATUS_OK ? AParcel_writeString(out, "", 0) : st;
+        }
+
+        case TF_MODE_RESET: {
+            int32_t touchId = 0, mode = 0;
+            (void)AParcel_readInt32(in, &touchId);
+            (void)AParcel_readInt32(in, &mode);
+            pthread_mutex_lock(&gTouchModeLock);
+            if (mode >= 0 && mode < 64) gTouchModes[mode] = 0;
+            pthread_mutex_unlock(&gTouchModeLock);
+            if (mode == 10) fodSetActive(false, "ITouchFeature.reset(10)");
+            binder_status_t st = writeOkStatus(out);
+            return st == STATUS_OK ? AParcel_writeInt32(out, 0) : st;
+        }
+
+        case TF_SET_MODE_VALUE: {
+            int32_t touchId = 0, mode = 0, value = 0;
+            binder_status_t st = AParcel_readInt32(in, &touchId);
+            if (st != STATUS_OK) return st;
+            st = AParcel_readInt32(in, &mode);
+            if (st != STATUS_OK) return st;
+            st = AParcel_readInt32(in, &value);
+            if (st != STATUS_OK) return st;
+
+            pthread_mutex_lock(&gTouchModeLock);
+            if (mode >= 0 && mode < 64) gTouchModes[mode] = value;
+            pthread_mutex_unlock(&gTouchModeLock);
+
+            if (mode == 10) {
+                fodSetActive(value != 0, "ITouchFeature.setTouchMode(10)");
+            }
+            st = writeOkStatus(out);
+            return st == STATUS_OK ? AParcel_writeInt32(out, 0) : st;
+        }
+
+        case TF_SET_MODE_EDGE_VALUE:
+        case TF_REGISTER:
+        case TF_UNREGISTER: {
+            binder_status_t st = writeOkStatus(out);
+            return st == STATUS_OK ? AParcel_writeInt32(out, 0) : st;
+        }
+
+        case TF_SET_MODE_PACKAGENAME:
+            return writeOkStatus(out);
+
+        case TF_GET_INTERFACE_VERSION: {
+            binder_status_t st = writeOkStatus(out);
+            return st == STATUS_OK ? AParcel_writeInt32(out, 1) : st;
+        }
+
+        case TF_GET_INTERFACE_HASH: {
+            binder_status_t st = writeOkStatus(out);
+            return st == STATUS_OK ? AParcel_writeString(out, "", 0) : st;
+        }
+
+        default: {
+            binder_status_t st = writeOkStatus(out);
+            return st == STATUS_OK ? AParcel_writeInt32(out, 0) : st;
+        }
+    }
+}
+
+// ============================================================================
+// Service 2: vendor.xiaomi.hardware.displayfeature_aidl.IDisplayFeature
+// ============================================================================
+enum DisplayFeatureTx {
+    DF_REGISTER_CALLBACK     = 2,
+    DF_SET_FEATURE           = 7,
+    DF_GET_INTERFACE_HASH    = 0x00fffffe,
+    DF_GET_INTERFACE_VERSION = 0x00ffffff,
+};
+
+static binder_status_t displayFeatureOnTransact(
+        AIBinder *, transaction_code_t code, const AParcel *in, AParcel *out) {
+    switch (code) {
+        case DF_SET_FEATURE: {
+            int32_t displayId = 0, mode = 0, value = 0, cookie = 0;
+            (void)AParcel_readInt32(in, &displayId);
+            (void)AParcel_readInt32(in, &mode);
+            (void)AParcel_readInt32(in, &value);
+            (void)AParcel_readInt32(in, &cookie);
+            return writeOkStatus(out);
+        }
+
+        case DF_REGISTER_CALLBACK:
+            return writeOkStatus(out);
+
+        case DF_GET_INTERFACE_VERSION: {
+            binder_status_t st = writeOkStatus(out);
+            return st == STATUS_OK ? AParcel_writeInt32(out, 1) : st;
+        }
+
+        case DF_GET_INTERFACE_HASH: {
+            binder_status_t st = writeOkStatus(out);
+            return st == STATUS_OK ? AParcel_writeString(out, "", 0) : st;
+        }
+
+        default:
+            return writeOkStatus(out);
+    }
+}
+
+// ============================================================================
+// Entry Point
+// ============================================================================
+int main(void) {
+    ALOGI("Starting Meizu 20 INFINITY <-> HyperOS 4 Optical FOD Bridge HAL");
+
+    _ZN7android8hardware22configureRpcThreadpoolEmb(2, false);
+
+    ABinderProcess_setThreadPoolMaxThreadCount(4);
+    ABinderProcess_startThreadPool();
+
+    fodInitState();
+
+    pthread_t workerTid, evdevTid;
+    if (pthread_create(&workerTid, nullptr, fodWorkerThread, nullptr) != 0) {
+        ALOGE("Failed to start FOD worker thread: %s", strerror(errno));
+        return 1;
+    }
+    if (pthread_create(&evdevTid, nullptr, evdevMonitorThread, nullptr) != 0) {
+        ALOGE("Failed to start Goodix evdev monitor thread: %s", strerror(errno));
+        return 1;
+    }
+
+    AIBinder_Class *tfClass = AIBinder_Class_define(
+        kTouchFeatureDescriptor, stubOnCreate, stubOnDestroy, touchFeatureOnTransact);
+    AIBinder_Class *dfClass = AIBinder_Class_define(
+        kDisplayFeatureDescriptor, stubOnCreate, stubOnDestroy, displayFeatureOnTransact);
+    if (!tfClass || !dfClass) {
+        ALOGE("Failed to define AIDL binder classes");
+        return 1;
+    }
+
+    AIBinder *tfBinder = AIBinder_new(tfClass, nullptr);
+    if (tfBinder) {
+        AIBinder_markVintfStability(tfBinder);
+        binder_status_t st = AServiceManager_addService(tfBinder, kTouchFeatureInstance);
+        if (st == STATUS_OK) {
+            ALOGI("Registered %s", kTouchFeatureInstance);
+        } else {
+            ALOGE("Failed to register %s: %d", kTouchFeatureInstance, st);
+        }
+    }
+
+    AIBinder *dfBinder = AIBinder_new(dfClass, nullptr);
+    if (dfBinder) {
+        AIBinder_markVintfStability(dfBinder);
+        binder_status_t st = AServiceManager_addService(dfBinder, kDisplayFeatureInstance);
+        if (st == STATUS_OK) {
+            ALOGI("Registered %s", kDisplayFeatureInstance);
+        } else {
+            ALOGE("Failed to register %s: %d", kDisplayFeatureInstance, st);
+        }
+    }
+
+    // Pre-enable mz_gesture_ts FOD reporting mask on startup
+    uint8_t initMask[4] = { 0x00, 0x00, 0x00, 0x81 };
+    writeSysfsBin(kPathGestureControl, initMask, sizeof(initMask));
+
+    ABinderProcess_joinThreadPool();
+    return 0;
+}

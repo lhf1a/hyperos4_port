@@ -144,7 +144,16 @@ rm -rf \
   "$PRODUCT/etc/device_features/haotian.xml" \
   "$PRODUCT/etc/displayconfig/display_id_4630946654109872275.xml"
 
-mkdir -p "$PRODUCT/etc/device_features" "$PRODUCT/etc/displayconfig" "$VENDOR/etc/displayconfig" "$VENDOR/overlay"
+mkdir -p "$PRODUCT/app/MIUIFindDeviceCN" "$PRODUCT/etc/device_features" "$PRODUCT/etc/displayconfig" "$PRODUCT/etc/sysconfig" "$VENDOR/etc/displayconfig" "$VENDOR/overlay"
+if [ ! -f "$DEV_DIR/finddevice_stub/MIUIFindDeviceCN.apk" ] || \
+   [ -n "$(find "$DEV_DIR/finddevice_stub/src" "$DEV_DIR/finddevice_stub/AndroidManifest.xml" -newer "$DEV_DIR/finddevice_stub/MIUIFindDeviceCN.apk" 2>/dev/null)" ]; then
+  bash "$DEV_DIR/finddevice_stub/build.sh"
+fi
+cp -f "$DEV_DIR/finddevice_stub/MIUIFindDeviceCN.apk" "$PRODUCT/app/MIUIFindDeviceCN/MIUIFindDeviceCN.apk"
+chmod 0755 "$PRODUCT/app/MIUIFindDeviceCN"
+chmod 0644 "$PRODUCT/app/MIUIFindDeviceCN/MIUIFindDeviceCN.apk"
+cp -f "$FIXES/m2392_disable_finddevice.xml" "$PRODUCT/etc/sysconfig/m2392_disable_finddevice.xml"
+chmod 0644 "$PRODUCT/etc/sysconfig/m2392_disable_finddevice.xml"
 cp -f "$DEV_DIR/device_features.xml" "$PRODUCT/etc/device_features/meizu20Inf.xml"
 cp -f "$DEV_DIR/displayconfig/display_id_4630946425541686403.xml" \
       "$PRODUCT/etc/displayconfig/display_id_4630946425541686403.xml"
@@ -213,6 +222,77 @@ cat > "$VENDOR/etc/vintf/manifest/vendor.qti.hardware.vibrator.service.xml" <<'X
 </manifest>
 XMLEOF
 
+# Install Meizu 20 Inf (GW9628 + NT37290_BOE Global HBM) <-> HyperOS 4 Optical FOD Bridge HAL
+if [ ! -x "$DEV_DIR/fod_bridge/vendor.meizu.fod_bridge" ] || \
+   [ "$DEV_DIR/fod_bridge/vendor_meizu_fod_bridge.cpp" -nt "$DEV_DIR/fod_bridge/vendor.meizu.fod_bridge" ]; then
+  bash "$DEV_DIR/fod_bridge/build.sh"
+fi
+cp -f "$DEV_DIR/fod_bridge/vendor.meizu.fod_bridge" \
+      "$VENDOR/bin/hw/vendor.meizu.fod_bridge"
+chmod 0755 "$VENDOR/bin/hw/vendor.meizu.fod_bridge"
+
+cat > "$VENDOR/etc/init/vendor.meizu.fod_bridge.rc" <<'RCEOF'
+on boot
+    chown system system /sys/kernel/display_drivers/hbm
+    chmod 0666 /sys/kernel/display_drivers/hbm
+    chown system system /sys/kernel/display_drivers/ofp_press_status
+    chmod 0666 /sys/kernel/display_drivers/ofp_press_status
+    chown system system /sys/kernel/display_drivers/fp_result
+    chmod 0666 /sys/kernel/display_drivers/fp_result
+    chown system system /sys/kernel/display_drivers/panel_status
+    chmod 0444 /sys/kernel/display_drivers/panel_status
+    chown system system /sys/devices/platform/goodix_ts.0/fod_en
+    chmod 0666 /sys/devices/platform/goodix_ts.0/fod_en
+    chown system system /sys/devices/platform/goodix_ts.0/fod_report
+    chmod 0666 /sys/devices/platform/goodix_ts.0/fod_report
+    chown system system /sys/devices/platform/goodix_ts.0/goodix_ts_FOD_node
+    chmod 0666 /sys/devices/platform/goodix_ts.0/goodix_ts_FOD_node
+    chown system system /sys/devices/platform/mx-gs/gesture_control
+    chmod 0664 /sys/devices/platform/mx-gs/gesture_control
+
+on property:init.svc.surfaceflinger=running
+    chown system system /sys/kernel/display_drivers/hbm
+    chmod 0666 /sys/kernel/display_drivers/hbm
+    chown system system /sys/kernel/display_drivers/ofp_press_status
+    chmod 0666 /sys/kernel/display_drivers/ofp_press_status
+    chown system system /sys/kernel/display_drivers/fp_result
+    chmod 0666 /sys/kernel/display_drivers/fp_result
+    chown system system /sys/kernel/display_drivers/panel_status
+    chmod 0444 /sys/kernel/display_drivers/panel_status
+
+service vendor.meizu.fod_bridge /vendor/bin/hw/vendor.meizu.fod_bridge
+    class late_start
+    user system
+    group system input
+    interface aidl vendor.xiaomi.hw.touchfeature.ITouchFeature/default
+    interface aidl vendor.xiaomi.hardware.displayfeature_aidl.IDisplayFeature/default
+RCEOF
+
+cat > "$VENDOR/etc/vintf/manifest/vendor.meizu.fod_bridge.xml" <<'XMLEOF'
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>vendor.xiaomi.hw.touchfeature</name>
+        <version>1</version>
+        <fqname>ITouchFeature/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>vendor.xiaomi.hardware.displayfeature_aidl</name>
+        <version>1</version>
+        <fqname>IDisplayFeature/default</fqname>
+    </hal>
+</manifest>
+XMLEOF
+
+if ! grep -q 'vendor\\\.meizu\\\.fod_bridge' "$VENDOR/etc/selinux/vendor_file_contexts"; then
+  printf '/(vendor|system/vendor)/bin/hw/vendor\\.meizu\\.fod_bridge      u:object_r:hal_fingerprint_default_exec:s0\n' >> "$VENDOR/etc/selinux/vendor_file_contexts"
+fi
+
+# Patch system_ext/framework/miui-services.jar: embed 0%-CPU POLLPRI MeizuFodSpotlight
+# inside system_server and map Goodix GW9628 vendor codes (6,2)/(6,3) for MiuiGxzwIconView
+python3 "$DEV_DIR/fod_spotlight/patch_miui_services.py" \
+  "$DEV_DIR/fod_spotlight/MeizuFodSpotlight.java" \
+  "$SYSEXT"
+
 # Ensure ueventd creates /dev/aac_richtap_dev & /dev/goodix_fp with system:system
 # regardless of vendor_dlkm module load order
 if ! grep -q '^/dev/aac_richtap_dev' "$VENDOR/etc/ueventd.rc"; then
@@ -234,6 +314,12 @@ if ! grep -q '^vendor\.nxp\.nxpnfc_aidl\.INxpNfc/default' "$VENDOR/etc/selinux/v
 fi
 if ! grep -q '^vendor\.qti\.hardware\.perf2\.IPerf/default' "$VENDOR/etc/selinux/vendor_service_contexts"; then
   printf 'vendor.qti.hardware.perf2.IPerf/default                               u:object_r:vendor_hal_perf_service:s0\n' >> "$VENDOR/etc/selinux/vendor_service_contexts"
+fi
+if ! grep -q '^vendor\.xiaomi\.hw\.touchfeature\.ITouchFeature/default' "$VENDOR/etc/selinux/vendor_service_contexts"; then
+  printf 'vendor.xiaomi.hw.touchfeature.ITouchFeature/default                   u:object_r:vendor_hal_touchfeature_service:s0\n' >> "$VENDOR/etc/selinux/vendor_service_contexts"
+fi
+if ! grep -q '^vendor\.xiaomi\.hardware\.displayfeature_aidl\.IDisplayFeature/default' "$VENDOR/etc/selinux/vendor_service_contexts"; then
+  printf 'vendor.xiaomi.hardware.displayfeature_aidl.IDisplayFeature/default    u:object_r:vendor_hal_displayfeature_service:s0\n' >> "$VENDOR/etc/selinux/vendor_service_contexts"
 fi
 if ! grep -q '^mi_nfc[[:space:]]' "$SYSEXT/etc/selinux/system_ext_service_contexts"; then
   printf '\nmi_nfc                                         u:object_r:nfc_service:s0\n' >> "$SYSEXT/etc/selinux/system_ext_service_contexts"
@@ -311,6 +397,48 @@ rules = [
     '(typeattributeset service_manager_type (vendor_hal_perf_service))',
     '(allow nfc_33_0 vendor_hal_perf_service (service_manager (find)))',
     '(allow system_server_33_0 vendor_hal_perf_service (service_manager (find)))',
+    # Optical FOD bridge (ITouchFeature + IDisplayFeature -> IXjsdFingerprint + Global HBM + goodix_ts)
+    '(type vendor_hal_touchfeature_service)',
+    '(roletype object_r vendor_hal_touchfeature_service)',
+    '(typeattributeset service_manager_type (vendor_hal_touchfeature_service))',
+    '(typeattributeset hal_service_type (vendor_hal_touchfeature_service))',
+    '(type vendor_hal_displayfeature_service)',
+    '(roletype object_r vendor_hal_displayfeature_service)',
+    '(typeattributeset service_manager_type (vendor_hal_displayfeature_service))',
+    '(typeattributeset hal_service_type (vendor_hal_displayfeature_service))',
+    '(allow hal_fingerprint_default servicemanager_33_0 (binder (call transfer)))',
+    '(allow servicemanager_33_0 hal_fingerprint_default (dir (search)))',
+    '(allow servicemanager_33_0 hal_fingerprint_default (file (read open)))',
+    '(allow servicemanager_33_0 hal_fingerprint_default (process (getattr)))',
+    '(allow hal_fingerprint_default vendor_hal_touchfeature_service (service_manager (add find)))',
+    '(allow hal_fingerprint_default vendor_hal_displayfeature_service (service_manager (add find)))',
+    '(allow hal_fingerprint_default self (binder (call transfer)))',
+    '(allow hal_fingerprint_default input_device_33_0 (dir (read open search)))',
+    '(allow hal_fingerprint_default input_device_33_0 (chr_file (ioctl read getattr open)))',
+    '(allow hal_fingerprint_default sysfs_33_0 (dir (read open search)))',
+    '(allow hal_fingerprint_default sysfs_33_0 (file (read write getattr open)))',
+    '(type vendor_sysfs_display_drivers)',
+    '(roletype object_r vendor_sysfs_display_drivers)',
+    '(typeattributeset sysfs_type (vendor_sysfs_display_drivers))',
+    '(genfscon sysfs "/kernel/display_drivers" (u object_r vendor_sysfs_display_drivers ((s0) (s0))))',
+    '(allow hal_fingerprint_default vendor_sysfs_display_drivers (dir (read open search)))',
+    '(allow hal_fingerprint_default vendor_sysfs_display_drivers (file (read write getattr open)))',
+    '(allow init_33_0 vendor_sysfs_display_drivers (file (setattr)))',
+    '(allow vendor_init_33_0 vendor_sysfs_display_drivers (file (setattr)))',
+    '(allow system_server_33_0 vendor_sysfs_display_drivers (dir (search)))',
+    '(allow system_server_33_0 vendor_sysfs_display_drivers (file (read getattr open)))',
+    '(allow system_server_33_0 vendor_hal_touchfeature_service (service_manager (find)))',
+    '(allow system_server_33_0 vendor_hal_displayfeature_service (service_manager (find)))',
+    '(allow platform_app_33_0 vendor_hal_touchfeature_service (service_manager (find)))',
+    '(allow platform_app_33_0 vendor_hal_displayfeature_service (service_manager (find)))',
+    '(allow system_app_33_0 vendor_hal_touchfeature_service (service_manager (find)))',
+    '(allow system_app_33_0 vendor_hal_displayfeature_service (service_manager (find)))',
+    '(allow system_server_33_0 hal_fingerprint_default (binder (call transfer)))',
+    '(allow platform_app_33_0 hal_fingerprint_default (binder (call transfer)))',
+    '(allow system_app_33_0 hal_fingerprint_default (binder (call transfer)))',
+    '(allow hal_fingerprint_default system_server_33_0 (binder (call transfer)))',
+    '(allow hal_fingerprint_default platform_app_33_0 (binder (call transfer)))',
+    '(allow hal_fingerprint_default system_app_33_0 (binder (call transfer)))',
 ]
 with open(cil_path, "r", encoding="utf-8") as f:
     existing = f.read()
@@ -376,12 +504,158 @@ disable_service(sys.argv[3], "millet_monitor")
 disable_service(sys.argv[4], "nfc_hal_service")
 PYEOF
 
-# Comment out SM8750-specific tango / vkpipelinecache / cust_erofs / ST-NFC props
+# Performance & power userspace fixes (MGLRU, bwmon sample_ms, CPU hwmin floors, UFS I/O scheduler, ZRAM double-init):
+# - init.rc: disable Xiaomi OOT SmartCache trigger that zeroes /sys/kernel/mm/lru_gen/enabled (even on dirty flash)
+# - init.kernel.post_boot-kalama.sh: raise bwmon-llcc/ddr sample_ms 4 -> 20 ms (50 Hz vs 250 Hz, stays well
+#   under 16-bit HW threshold limit thres_lim=65535 for count_unit=0x10000 and evenly divides window_ms=40)
+#   and lower idle CPU scaling_min_freq floors to actual SM8550 EPSS hwmin (307200/499200/595200)
+# - init.kernel.post_boot.sh & perfservice.rc: prevent vendor ZRAM init from racing/colliding with Android 17 mmd_setup
+# - init.qti.kernel.rc: switch UFS sda..sdh scheduler from BFQ to mq-deadline (lower per-I/O CPU/lock overhead)
+python3 - \
+  "$SYS/etc/init/hw/init.rc" \
+  "$VENDOR/bin/init.kernel.post_boot-kalama.sh" \
+  "$VENDOR/bin/init.kernel.post_boot.sh" \
+  "$VENDOR/etc/init/hw/init.qti.kernel.rc" \
+  "$SYSEXT/etc/init/perfservice.rc" <<'PYEOF'
+import re
+import sys
+
+init_rc, post_boot_kalama, post_boot, qti_kernel_rc, perfservice_rc = sys.argv[1:]
+
+# 1. Keep MGLRU enabled: comment out SmartCache trigger in system init.rc
+with open(init_rc, "r", encoding="utf-8") as f:
+    txt = f.read()
+smartcache_pat = re.compile(
+    r"(on property:persist\.sys\.stability\.SmartCacheEnable=true\n"
+    r"[ \t]+write /sys/kernel/mm/lru_gen/enabled 0\n)"
+)
+txt_new, n = smartcache_pat.subn(
+    lambda m: "".join(f"# disabled (keep MGLRU enabled): {l}" for l in m.group(1).splitlines(True)),
+    txt,
+)
+assert n == 1, f"Expected 1 SmartCache lru_gen block in {init_rc}, found {n}"
+assert not re.search(r"^[ \t]*write\s+/sys/kernel/mm/lru_gen/enabled\s+0\b", txt_new, re.M), \
+    f"Active lru_gen disable still present in {init_rc}"
+with open(init_rc, "w", encoding="utf-8") as f:
+    f.write(txt_new)
+print(f"Patched {init_rc}: disabled SmartCache MGLRU override.")
+
+# 2. Tune bwmon-llcc/ddr sample_ms (4 -> 20 ms) and CPU scaling_min_freq floors
+with open(post_boot_kalama, "r", encoding="utf-8") as f:
+    txt = f.read()
+repls = [
+    ("echo 4 > $llccbw/sample_ms", "echo 20 > $llccbw/sample_ms"),
+    ("echo 4 > $ddrbw/sample_ms", "echo 20 > $ddrbw/sample_ms"),
+    (
+        "echo 556800 > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq",
+        "echo 307200 > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq",
+    ),
+    (
+        "echo 537600 > /sys/devices/system/cpu/cpufreq/policy3/scaling_min_freq",
+        "echo 499200 > /sys/devices/system/cpu/cpufreq/policy3/scaling_min_freq",
+    ),
+    (
+        "echo 748800 > /sys/devices/system/cpu/cpufreq/policy7/scaling_min_freq",
+        "echo 595200 > /sys/devices/system/cpu/cpufreq/policy7/scaling_min_freq",
+    ),
+]
+for old, new in repls:
+    cnt = txt.count(old)
+    assert cnt == 1, f"Expected 1 occurrence of {old!r} in {post_boot_kalama}, found {cnt}"
+    txt = txt.replace(old, new, 1)
+with open(post_boot_kalama, "w", encoding="utf-8") as f:
+    f.write(txt)
+print(f"Patched {post_boot_kalama}: bwmon sample_ms=20 and CPU hwmin floors (307200/499200/595200).")
+
+# 3. Guard vendor ZRAM setup against racing with Android 17 mmd_setup
+with open(post_boot, "r", encoding="utf-8") as f:
+    txt = f.read()
+zram_old = """\tif [ -f /sys/block/zram0/disksize ]; then
+\t\tif [ -f /sys/block/zram0/use_dedup ]; then
+\t\t\techo 1 > /sys/block/zram0/use_dedup
+\t\tfi
+\t\techo "$zRamSizeMB""$diskSizeUnit" > /sys/block/zram0/disksize
+
+\t\t# ZRAM may use more memory than it saves if SLAB_STORE_USER
+\t\t# debug option is enabled.
+\t\tif [ -e /sys/kernel/slab/zs_handle ]; then
+\t\t\techo 0 > /sys/kernel/slab/zs_handle/store_user
+\t\tfi
+\t\tif [ -e /sys/kernel/slab/zspage ]; then
+\t\t\techo 0 > /sys/kernel/slab/zspage/store_user
+\t\tfi
+
+\t\tmkswap /dev/block/zram0
+\t\tswapon /dev/block/zram0 -p 32758
+\tfi"""
+zram_new = """\t# ZRAM may use more memory than it saves if SLAB_STORE_USER
+\t# debug option is enabled.
+\tif [ -e /sys/kernel/slab/zs_handle ]; then
+\t\techo 0 > /sys/kernel/slab/zs_handle/store_user
+\tfi
+\tif [ -e /sys/kernel/slab/zspage ]; then
+\t\techo 0 > /sys/kernel/slab/zspage/store_user
+\tfi
+
+\t# Skip legacy vendor zram0 setup when Android 17 mmd_setup manages zram0 or zram0 is already initialized
+\tzram_disable=`getprop vendor.zram.disable`
+\tmmd_enabled=`getprop mmd.enabled_aconfig`
+\tzram_cur_sz=`cat /sys/block/zram0/disksize 2>/dev/null`
+\tif [ "$zram_disable" != "1" ] && [ "$mmd_enabled" != "true" ] && [ "${zram_cur_sz:-0}" = "0" ] && [ -f /sys/block/zram0/disksize ]; then
+\t\tif [ -f /sys/block/zram0/use_dedup ]; then
+\t\t\techo 1 > /sys/block/zram0/use_dedup
+\t\tfi
+\t\techo "$zRamSizeMB""$diskSizeUnit" > /sys/block/zram0/disksize
+\t\tmkswap /dev/block/zram0
+\t\tswapon /dev/block/zram0 -p 32758
+\tfi"""
+assert txt.count(zram_old) == 1, f"Expected exact zram0 block in {post_boot}"
+txt = txt.replace(zram_old, zram_new, 1)
+with open(post_boot, "w", encoding="utf-8") as f:
+    f.write(txt)
+print(f"Patched {post_boot}: guarded vendor zram0 setup against mmd_setup race.")
+
+# 4. Switch UFS block scheduler from bfq to mq-deadline and drop BFQ-only slice_idle writes
+with open(qti_kernel_rc, "r", encoding="utf-8") as f:
+    txt = f.read()
+txt, n_sched = re.subn(
+    r"^([ \t]*write /sys/block/sd[a-h]/queue/scheduler )bfq$",
+    r"\1mq-deadline",
+    txt,
+    flags=re.M,
+)
+assert n_sched == 8, f"Expected 8 sd[a-h] bfq scheduler lines in {qti_kernel_rc}, found {n_sched}"
+txt, n_slice = re.subn(
+    r"^([ \t]*)(write /sys/block/sd[a-h]/queue/iosched/slice_idle 0)$",
+    r"\1# disabled (mq-deadline): \2",
+    txt,
+    flags=re.M,
+)
+assert n_slice == 8, f"Expected 8 sd[a-h] slice_idle lines in {qti_kernel_rc}, found {n_slice}"
+with open(qti_kernel_rc, "w", encoding="utf-8") as f:
+    f.write(txt)
+print(f"Patched {qti_kernel_rc}: UFS sd[a-h] scheduler bfq -> mq-deadline.")
+
+# 5. Comment out nonexistent /vendor/etc/fstab.default swapon_all in perfservice.rc
+with open(perfservice_rc, "r", encoding="utf-8") as f:
+    txt = f.read()
+swapon_old = "    swapon_all /vendor/etc/fstab.default\n"
+assert txt.count(swapon_old) == 1, f"Expected swapon_all fstab.default in {perfservice_rc}"
+txt = txt.replace(swapon_old, "    # disabled (absent on m2392 vendor; mmd_setup owns zram): swapon_all /vendor/etc/fstab.default\n", 1)
+with open(perfservice_rc, "w", encoding="utf-8") as f:
+    f.write(txt)
+print(f"Patched {perfservice_rc}: disabled nonexistent fstab.default swapon_all.")
+PYEOF
+
+# Comment out SM8750-specific tango / vkpipelinecache / cust_erofs / ST-NFC / SmartCache / MGLRU / QSPM props
 sed -i -E 's/^(tango\.(enabled|debug|pretrans[^=]*)=)/# \1/' "$SYS_BP"
 sed -i -E 's/^(ro\.nfc\.st\.oldFW=)/# \1/' "$SYS_BP" "$PROD_BP"
 sed -i -E 's/^(persist\.sys\.powmillet\.enable=)/# \1/' "$PROD_BP"
 sed -i -E 's/^(persist\.sys\.enhance_vkpipelinecache\.enable=)/# \1/' "$PROD_BP"
 sed -i -E 's/^(ro\.miui\.(cust_erofs|preinstall_to_data|product_to_cust|cust_img_path)=)/# \1/' "$PROD_BP"
+sed -i -E 's/^(persist\.sys\.stability\.SmartCacheEnable=)/# \1/' "$PROD_BP"
+sed -i -E 's/^(persist\.device_config\.mglru_native\.lru_gen_config=)/# \1/' "$PROD_BP"
+sed -i -E 's/^(ro\.vendor\.qspm\.enable=)/# \1/' "$VENDOR_BP"
 
 # Remove import lines from odm/etc/build.prop
 sed -i '/^import[[:space:]]/d' "$ODM_BP"
@@ -422,6 +696,9 @@ fi
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/displayconfig" vendor_configs_file 0755
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/displayconfig/display_port_131.xml" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "overlay/Meizu20InfBiometricOverlay.apk" vendor_overlay_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "bin/hw/vendor.meizu.fod_bridge" hal_fingerprint_default_exec 0755
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/init/vendor.meizu.fod_bridge.rc" vendor_configs_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/vintf/manifest/vendor.meizu.fod_bridge.xml" vendor_configs_file 0644
 
 for part in system system_ext product vendor odm; do
   img="$OUT_PARTS/${part}.img"
@@ -484,11 +761,27 @@ echo "Total dynamic partitions: $TOTAL_SZ / $super_group_size bytes"
   --sparse --output "$OUT/super.img"
 
 echo "=== [7/8] Packing init_boot.img and disabled vbmeta images ==="
+ENABLE_EARLY_ADB="${ENABLE_EARLY_ADB:-1}"
 mkdir -p "$WORK_BUILD/init_boot_unpack"
 python3 "$UNPACK_BOOTIMG" --boot_img "$HAOTIAN_IMG/init_boot.img" --out "$WORK_BUILD/init_boot_unpack"
+INIT_RAMDISK="$WORK_BUILD/init_boot_unpack/ramdisk"
+if [ "$ENABLE_EARLY_ADB" = "1" ] && [ -f "$FIXES/adb_debug.prop" ]; then
+  echo "  injecting /force_debuggable and /adb_debug.prop into init_boot ramdisk (ENABLE_EARLY_ADB=1) ..."
+  rm -rf "$WORK_BUILD/init_boot_ramdisk_fs"
+  mkdir -p "$WORK_BUILD/init_boot_ramdisk_fs"
+  (
+    cd "$WORK_BUILD/init_boot_ramdisk_fs"
+    lz4 -dc "$INIT_RAMDISK" | cpio -idmu --quiet
+    : > force_debuggable
+    cp -f "$FIXES/adb_debug.prop" adb_debug.prop
+    chmod 0644 force_debuggable adb_debug.prop
+    find . | sed 's|^\./||' | sed '/^\.$/d' | LC_ALL=C sort | cpio -H newc -R 0:0 -o --quiet
+  ) | lz4 -l -9 > "$WORK_BUILD/init_boot_unpack/ramdisk_debug.lz4"
+  INIT_RAMDISK="$WORK_BUILD/init_boot_unpack/ramdisk_debug.lz4"
+fi
 python3 "$MKBOOTIMG" \
   --header_version 4 \
-  --ramdisk "$WORK_BUILD/init_boot_unpack/ramdisk" \
+  --ramdisk "$INIT_RAMDISK" \
   --os_version "$OS_VERSION" \
   --os_patch_level "$OS_PATCH_LEVEL" \
   --output "$OUT/init_boot.img"

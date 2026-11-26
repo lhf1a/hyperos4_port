@@ -43,3 +43,7 @@ sys.haptic.gear_heavy=28
 sys.haptic.keyboard=23
 sys.haptic.alert=1
 sys.haptic.zaxis_switch=14
+
+# Disable Xiaomi OOT SmartCache (absent on mainline Linux 6.18) so MGLRU stays enabled (0x7)
+persist.sys.stability.SmartCacheEnable=false
+persist.device_config.mglru_native.lru_gen_config=all

@@ -11,4 +11,5 @@ downloads/
 *.idsig
 *.jks
 devices/meizu20Inf/biometric_overlay/build/
+devices/meizu20Inf/finddevice_stub/build/
 __pycache__/
