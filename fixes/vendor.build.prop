@@ -1,13 +1,16 @@
 # Target file: vendor/build.prop (m2392 Flyme 12.5.1 API-33 vendor + HyperOS 4 props)
-# Display / mi_sf (NT37290_BOE 1368x3192 120/60/30 Hz OLED)
+# Display / mi_sf (NT37290_BOE 1368x3192 120/60 Hz OLED; keep 30 Hz wqhd_30 disabled for flicker-free Normal-Mode AOD)
 ro.vendor.display.type=oled
 ro.vendor.fps.switch.default=true
 ro.vendor.display.default_fps=60
-ro.vendor.display.dynamic_refresh_rate=120,60,30
+ro.vendor.display.dynamic_refresh_rate=120,60
 ro.vendor.mi_sf.supported_automode_maxfps_list=60,120
 ro.vendor.mi_sf.support_automode_for_normalfps=true
 ro.vendor.mi_sf.enable_automode_for_maxfps_setting=true
 ro.vendor.mi_sf.support_aidl_display_config=true
+ro.vendor.mi_sf.allow_fps_switch_in_doze=false
+ro.vendor.mi_sf.idle_fps_in_full_screen_aod=false
+ro.vendor.mi_sf.aod_mode_ddic_refresh_rate=60
 ro.vendor.localhbm.enable=false
 ro.vendor.hbm_backlight.enable=true
 ro.vendor.soft_backlight.enable=true
@@ -23,6 +26,9 @@ persist.vendor.sys.fp.vendor=goodix
 persist.vendor.sys.fp.fod.location.X_Y=552,2149
 persist.vendor.sys.fp.fod.size.width_height=264,264
 persist.vendor.sys.fp.fod.delay.fingerdown.ms=20
+
+# Touch features (bit 0 = double-tap-to-wake via ITouchFeature mode 14 -> vendor.meizu.fod_bridge)
+ro.vendor.touchfeature.type=1
 
 # SM8550 has native AArch32 EL0; keep haotian tango32 translator disabled
 ro.vendor.native_32bit=true

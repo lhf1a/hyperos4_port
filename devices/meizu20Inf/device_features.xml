@@ -110,7 +110,6 @@
     <integer-array name="fpsList">
         <item>120</item>
         <item>60</item>
-        <item>30</item>
     </integer-array>
     <!--whether the device supports screen key position swap-->
     <bool name="support_screen_key_swap">false</bool>
@@ -843,5 +842,5 @@
     <!-- END Adapt_MIUIAdaptFrame -->
     <bool name="support_idle_dim">true</bool>
     <bool name="support_special_localized_aod_brightness">true</bool>
-    <bool name="is_aod_normal_brightness">false</bool>
+    <bool name="is_aod_normal_brightness">true</bool>
 </features>

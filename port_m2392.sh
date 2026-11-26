@@ -247,6 +247,8 @@ on boot
     chmod 0666 /sys/devices/platform/goodix_ts.0/fod_report
     chown system system /sys/devices/platform/goodix_ts.0/goodix_ts_FOD_node
     chmod 0666 /sys/devices/platform/goodix_ts.0/goodix_ts_FOD_node
+    chown system system /sys/devices/platform/goodix_ts.0/gesture/double_en
+    chmod 0664 /sys/devices/platform/goodix_ts.0/gesture/double_en
     chown system system /sys/devices/platform/mx-gs/gesture_control
     chmod 0664 /sys/devices/platform/mx-gs/gesture_control
 
@@ -568,23 +570,27 @@ disable_service(sys.argv[3], "millet_monitor")
 disable_service(sys.argv[4], "nfc_hal_service")
 PYEOF
 
-# Performance & power userspace fixes (MGLRU, bwmon sample_ms, CPU hwmin floors, UFS I/O scheduler, ZRAM double-init):
+# Performance & power userspace fixes (MGLRU, bwmon sample_ms, CPU hwmin floors, UFS I/O scheduler, ZRAM double-init, perfboostsconfig FPS mapping):
 # - init.rc: disable Xiaomi OOT SmartCache trigger that zeroes /sys/kernel/mm/lru_gen/enabled (even on dirty flash)
 # - init.kernel.post_boot-kalama.sh: raise bwmon-llcc/ddr sample_ms 4 -> 20 ms (50 Hz vs 250 Hz, stays well
 #   under 16-bit HW threshold limit thres_lim=65535 for count_unit=0x10000 and evenly divides window_ms=40)
 #   and lower idle CPU scaling_min_freq floors to actual SM8550 EPSS hwmin (307200/499200/595200)
 # - init.kernel.post_boot.sh & perfservice.rc: prevent vendor ZRAM init from racing/colliding with Android 17 mmd_setup
 # - init.qti.kernel.rc: switch UFS sda..sdh scheduler from BFQ to mq-deadline (lower per-I/O CPU/lock overhead)
+# - perfboostsconfig.xml: map unsupported panel FPS buckets to nearest native NT37290_BOE tiers
+#   (30->30, 45->60, 60->60, 90->120, 120+->120) and align 120+ memlat sample_ms 8->12 (kernel MIN_SAMPLE_MS=12)
 python3 - \
   "$SYS/etc/init/hw/init.rc" \
   "$VENDOR/bin/init.kernel.post_boot-kalama.sh" \
   "$VENDOR/bin/init.kernel.post_boot.sh" \
   "$VENDOR/etc/init/hw/init.qti.kernel.rc" \
-  "$SYSEXT/etc/init/perfservice.rc" <<'PYEOF'
+  "$SYSEXT/etc/init/perfservice.rc" \
+  "$VENDOR/etc/perf/perfboostsconfig.xml" <<'PYEOF'
 import re
 import sys
+import xml.etree.ElementTree as ET
 
-init_rc, post_boot_kalama, post_boot, qti_kernel_rc, perfservice_rc = sys.argv[1:]
+init_rc, post_boot_kalama, post_boot, qti_kernel_rc, perfservice_rc, perfboosts_xml = sys.argv[1:]
 
 # 1. Keep MGLRU enabled: comment out SmartCache trigger in system init.rc
 with open(init_rc, "r", encoding="utf-8") as f:
@@ -709,6 +715,114 @@ txt = txt.replace(swapon_old, "    # disabled (absent on m2392 vendor; mmd_setup
 with open(perfservice_rc, "w", encoding="utf-8") as f:
     f.write(txt)
 print(f"Patched {perfservice_rc}: disabled nonexistent fstab.default swapon_all.")
+
+# 6. Nearest-tier FPS mapping in vendor/etc/perf/perfboostsconfig.xml for BOE NT37290 (30/60/120 Hz):
+#    30->30, 45->60, 60->60, 90->120, 120+->120, plus memlat sample_ms 8->12 on 120+ FPS Update/Immediate hints.
+with open(perfboosts_xml, "r", encoding="utf-8") as f:
+    pb_txt = f.read()
+
+cfg_re = re.compile(r"<Config\b[^>]*/>", re.S)
+attr_re = re.compile(r'(\b\w+)="([^"]*)"')
+res_attr_re = re.compile(r'(Resources=")([^"]*)(")')
+fps_tier_map = {"45": "60", "90": "120", "144": "120", "180": "120", "240": "120"}
+type_fps_ids = {"0x00001094", "0x0000109B"}
+
+def parse_attrs(tag_text):
+    return dict(attr_re.findall(tag_text))
+
+def align_memlat_120(res_str):
+    return re.sub(r"\b0x43468000,\s*8\b", "0x43468000, 12", res_str)
+
+# First pass: collect canonical 60 and 120 Resources per section (preserving exact formatting)
+canon_type_res = {}   # (Id, canonical_fps) -> Resources string
+canon_fps_res = {}    # (Id, Type, canonical_fps) -> Resources string
+
+for m in cfg_re.finditer(pb_txt):
+    attrs = parse_attrs(m.group(0))
+    if attrs.get("Target") != "kalama":
+        continue
+    cid = attrs.get("Id", "")
+    ctype = attrs.get("Type", "")
+    cfps = attrs.get("Fps")
+    cres = attrs.get("Resources", "")
+    if cid in type_fps_ids and ctype in ("60", "120"):
+        canon_type_res[(cid, ctype)] = align_memlat_120(cres) if ctype == "120" else cres
+    elif cfps is not None:
+        fps_tokens = [tok.strip() for tok in cfps.split(",")]
+        for tier in ("60", "120"):
+            if tier in fps_tokens:
+                canon_fps_res[(cid, ctype, tier)] = cres
+
+# Second pass: idempotently rewrite Resources on target kalama FPS buckets while preserving comments/layout
+patched_configs = 0
+def rewrite_cfg(m):
+    global patched_configs
+    tag = m.group(0)
+    attrs = parse_attrs(tag)
+    if attrs.get("Target") != "kalama":
+        return tag
+    cid = attrs.get("Id", "")
+    ctype = attrs.get("Type", "")
+    cfps = attrs.get("Fps")
+    new_res = None
+    if cid in type_fps_ids:
+        if ctype == "120":
+            new_res = canon_type_res[(cid, "120")]
+        elif ctype in fps_tier_map:
+            new_res = canon_type_res[(cid, fps_tier_map[ctype])]
+    elif cfps is not None:
+        fps_tokens = [tok.strip() for tok in cfps.split(",")]
+        if len(fps_tokens) == 1 and fps_tokens[0] in fps_tier_map:
+            target_tier = fps_tier_map[fps_tokens[0]]
+            if (cid, ctype, target_tier) in canon_fps_res:
+                new_res = canon_fps_res[(cid, ctype, target_tier)]
+    if new_res is None or new_res == attrs.get("Resources", ""):
+        return tag
+    new_tag, n_sub = res_attr_re.subn(lambda rm: rm.group(1) + new_res + rm.group(3), tag, count=1)
+    assert n_sub == 1, f"Failed to rewrite Resources in {cid}/{ctype}/{cfps}"
+    patched_configs += 1
+    return new_tag
+
+pb_new = cfg_re.sub(rewrite_cfg, pb_txt)
+assert patched_configs > 0 or pb_new == pb_txt
+with open(perfboosts_xml, "w", encoding="utf-8") as f:
+    f.write(pb_new)
+
+# Validate resulting XML parses cleanly and every kalama FPS bucket matches nearest native tier
+pb_root = ET.parse(perfboosts_xml).getroot()
+def norm_res(s):
+    return " ".join(s.split())
+
+by_type_id = {}
+by_fps_group = {}
+for cfg in pb_root.iter("Config"):
+    a = cfg.attrib
+    if a.get("Target") != "kalama":
+        continue
+    cid, ctype, cfps = a.get("Id", ""), a.get("Type", ""), a.get("Fps")
+    res_n = norm_res(a.get("Resources", ""))
+    if cid in type_fps_ids:
+        by_type_id[(cid, ctype)] = res_n
+    elif cfps is not None:
+        for tok in [t.strip() for t in cfps.split(",")]:
+            by_fps_group[(cid, ctype, tok)] = res_n
+
+for cid in sorted(type_fps_ids):
+    expected_120 = "0x40CA4000, 2, 0x43468000, 12, 0x40C74000, 7, 0x40408000, 3, 0x40800100, 600, 0x40CC8000, 119"
+    assert by_type_id[(cid, "30")] == "0x40CA4000, 8, 0x43468000, 32", f"{cid} Type=30 mismatch"
+    assert by_type_id[(cid, "45")] == by_type_id[(cid, "60")], f"{cid} Type=45 != Type=60"
+    assert by_type_id[(cid, "120")] == expected_120, f"{cid} Type=120 mismatch: {by_type_id[(cid, '120')]}"
+    for src in ("90", "144", "180", "240"):
+        assert by_type_id[(cid, src)] == expected_120, f"{cid} Type={src} != Type=120"
+assert by_type_id[("0x00001094", "45")] == "0x40CA4000, 4, 0x42804000, 5, 0x43468000, 16"
+assert by_type_id[("0x0000109B", "45")] == "0x40CA4000, 4, 0x43468000, 16"
+
+for (cid, ctype, fps), res_n in sorted(by_fps_group.items()):
+    if fps in fps_tier_map:
+        tgt = fps_tier_map[fps]
+        assert res_n == by_fps_group[(cid, ctype, tgt)], f"{cid} Type={ctype} Fps={fps} != Fps={tgt}"
+
+print(f"Patched & verified {perfboosts_xml}: {patched_configs} Config blocks updated for 30/60/120 Hz mapping.")
 PYEOF
 
 # Comment out SM8750-specific tango / vkpipelinecache / cust_erofs / ST-NFC / SmartCache / MGLRU / QSPM props

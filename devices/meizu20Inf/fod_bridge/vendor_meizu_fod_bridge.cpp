@@ -3,10 +3,10 @@
 // Meizu 20 INFINITY (m2392, Goodix GW9628 HIDL 2.1 + NT37290_BOE Global HBM) <->
 // Xiaomi HyperOS 4 (ITouchFeature + IDisplayFeature) Optical FOD Translation HAL
 //
-// Bridges HyperOS 4 FOD lifecycle (ITouchFeature mode 10, IDisplayFeature mode 17)
-// and Goodix touchscreen events (/dev/input/event* "goodix_ts" EV_KEY 0x272 + MT coords)
-// into Meizu's stock optical fingerprint pipeline:
-//   1) /sys/devices/platform/goodix_ts.0/fod_en & /sys/devices/platform/mx-gs/gesture_control
+// Bridges HyperOS 4 FOD & double-tap-to-wake lifecycle (ITouchFeature mode 10 & mode 14,
+// IDisplayFeature mode 17) and Goodix touchscreen events (/dev/input/event* "goodix_ts"
+// EV_KEY 0x272 + MT coords) into Meizu's stock optical fingerprint & gesture pipeline:
+//   1) /sys/devices/platform/mx-gs/gesture_control, goodix_ts.0/fod_en & gesture/double_en
 //   2) /sys/kernel/display_drivers/{hbm,ofp_press_status,fp_result,panel_status}
 //   3) vendor.xjsd.hardware.fingerprint@2.1::IXjsdFingerprint::sendCustomizedCommand(10, cmd)
 //      (0x647 UI_READY -> scanout settle -> 0x600 FINGER_DOWN -> 0x601 FINGER_UP -> 0x648 UI_DISAPPEAR)
@@ -101,7 +101,20 @@ static const char *kPathOfpPress       = "/sys/kernel/display_drivers/ofp_press_
 static const char *kPathFpResult       = "/sys/kernel/display_drivers/fp_result";
 static const char *kPathPanelStatus    = "/sys/kernel/display_drivers/panel_status";
 static const char *kPathGoodixFodEn    = "/sys/devices/platform/goodix_ts.0/fod_en";
+static const char *kPathGoodixDoubleEn = "/sys/devices/platform/goodix_ts.0/gesture/double_en";
 static const char *kPathGestureControl = "/sys/devices/platform/mx-gs/gesture_control";
+
+// ITouchFeature mode IDs (miui/util/ITouchFeature)
+static const int32_t kTouchModeFod       = 10; // TOUCH_FOD_ENABLE
+static const int32_t kTouchModeDoubleTap = 14; // TOUCH_DOUBLETAP_MODE
+
+// mz_gesture_ts gesture_control little-endian u32 mask bits (mz_gesture_ts.c):
+//   BIT(4)  = 0x00000010 -> key 0x270 (position 5, double-tap -> KEY_WAKEUP)
+//   BIT(24) = 0x01000000 -> key 0x272 (position 25, optical FOD press/release)
+//   BIT(31) = 0x80000000 -> master gesture_state enable when any gesture bit is set
+static const uint32_t kGestureBitDoubleTap = (1u << 4);
+static const uint32_t kGestureBitFod       = (1u << 24);
+static const uint32_t kGestureBitEnable    = (1u << 31);
 
 // Hardware-exact Optical FOD geometry on 1368x3192 NT37290_BOE
 // (stock Flyme framework-res config_udfps_sensor_props = [684, 2281, 132]):
@@ -143,14 +156,29 @@ static bool writeSysfsStr(const char *path, const char *val) {
     return true;
 }
 
+static bool writeSysfsStrOptional(const char *path, const char *val) {
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    ssize_t n = write(fd, val, strlen(val));
+    close(fd);
+    return n >= 0;
+}
+
 static bool writeSysfsBin(const char *path, const void *buf, size_t len) {
     int fd = open(path, O_WRONLY | O_CLOEXEC);
     if (fd < 0) {
         return false;
     }
     ssize_t n = write(fd, buf, len);
+    int err = errno;
     close(fd);
-    return n == (ssize_t)len;
+    if (n != (ssize_t)len) {
+        errno = err;
+        return false;
+    }
+    return true;
 }
 
 static int readSysfsInt(const char *path, int fallback) {
@@ -222,15 +250,67 @@ static bool xjsdSend(uint32_t extra) {
 }
 
 // ============================================================================
-// Touch FOD Hardware Control Helpers
+// Touch FOD & Double-Tap Hardware Control Helpers (Unified mz_gesture_ts Mask)
 // ============================================================================
+struct GestureControlState {
+    pthread_mutex_t lock;
+    bool fodEnabled;
+    bool doubleTapEnabled;
+};
+
+static GestureControlState gGesture = { PTHREAD_MUTEX_INITIALIZER, false, false };
+
+static void syncGoodixGestureControlLocked(void) {
+    uint32_t mask = 0;
+    if (gGesture.fodEnabled) {
+        mask |= kGestureBitFod;
+    }
+    if (gGesture.doubleTapEnabled) {
+        mask |= kGestureBitDoubleTap;
+    }
+    if (mask != 0) {
+        mask |= kGestureBitEnable;
+    }
+
+    uint8_t le[4] = {
+        (uint8_t)(mask & 0xffu),
+        (uint8_t)((mask >> 8) & 0xffu),
+        (uint8_t)((mask >> 16) & 0xffu),
+        (uint8_t)((mask >> 24) & 0xffu),
+    };
+    if (!writeSysfsBin(kPathGestureControl, le, sizeof(le))) {
+        ALOGW("write(%s, 0x%08x) failed: %s", kPathGestureControl, mask, strerror(errno));
+    }
+    // goodix_meizu.c fod_en_store only toggles FOD_switch_enable so writing it
+    // while awake is safe; keep gesture/double_en synchronized on best-effort.
+    writeSysfsStr(kPathGoodixFodEn, gGesture.fodEnabled ? "1" : "0");
+    writeSysfsStrOptional(kPathGoodixDoubleEn, gGesture.doubleTapEnabled ? "1" : "0");
+}
+
+static void syncGoodixGestureControl(void) {
+    pthread_mutex_lock(&gGesture.lock);
+    syncGoodixGestureControlLocked();
+    pthread_mutex_unlock(&gGesture.lock);
+}
+
 static void setGoodixTpFod(bool enable) {
-    // goodix_meizu.c fod_en_store only toggles FOD_switch_enable (matches stock
-    // m2392 xingji_fod_en_store) so writing it while awake is completely safe.
-    writeSysfsStr(kPathGoodixFodEn, enable ? "1" : "0");
-    if (enable) {
-        uint8_t mask[4] = { 0x00, 0x00, 0x00, 0x81 }; // 0x81000000 LE
-        writeSysfsBin(kPathGestureControl, mask, sizeof(mask));
+    pthread_mutex_lock(&gGesture.lock);
+    gGesture.fodEnabled = enable;
+    syncGoodixGestureControlLocked();
+    pthread_mutex_unlock(&gGesture.lock);
+}
+
+static void setGoodixDoubleTap(bool enable, const char *source) {
+    bool changed = false;
+    pthread_mutex_lock(&gGesture.lock);
+    if (gGesture.doubleTapEnabled != enable) {
+        gGesture.doubleTapEnabled = enable;
+        changed = true;
+    }
+    syncGoodixGestureControlLocked();
+    pthread_mutex_unlock(&gGesture.lock);
+    if (changed) {
+        ALOGI("Double-tap wake %s (source=%s)", enable ? "ENABLED" : "DISABLED", source);
     }
 }
 
@@ -622,6 +702,33 @@ enum TouchFeatureTx {
 static pthread_mutex_t gTouchModeLock = PTHREAD_MUTEX_INITIALIZER;
 static int32_t gTouchModes[64] = {0};
 
+static int32_t getTouchModeDef(int32_t mode) {
+    switch (mode) {
+        case kTouchModeFod:
+        case kTouchModeDoubleTap:
+        default:
+            return 0;
+    }
+}
+
+static int32_t getTouchModeMin(int32_t mode) {
+    switch (mode) {
+        case kTouchModeFod:
+        case kTouchModeDoubleTap:
+        default:
+            return 0;
+    }
+}
+
+static int32_t getTouchModeMax(int32_t mode) {
+    switch (mode) {
+        case kTouchModeFod:
+        case kTouchModeDoubleTap:
+        default:
+            return 1;
+    }
+}
+
 static void *stubOnCreate(void *) { return nullptr; }
 static void stubOnDestroy(void *) {}
 
@@ -640,15 +747,28 @@ static binder_status_t touchFeatureOnTransact(
             return st == STATUS_OK ? AParcel_writeInt32(out, val) : st;
         }
 
-        case TF_GET_MODE_DEF_VALUE:
-        case TF_GET_MODE_MIN_VALUE: {
+        case TF_GET_MODE_DEF_VALUE: {
+            int32_t touchId = 0, mode = 0;
+            (void)AParcel_readInt32(in, &touchId);
+            (void)AParcel_readInt32(in, &mode);
             binder_status_t st = writeOkStatus(out);
-            return st == STATUS_OK ? AParcel_writeInt32(out, 0) : st;
+            return st == STATUS_OK ? AParcel_writeInt32(out, getTouchModeDef(mode)) : st;
+        }
+
+        case TF_GET_MODE_MIN_VALUE: {
+            int32_t touchId = 0, mode = 0;
+            (void)AParcel_readInt32(in, &touchId);
+            (void)AParcel_readInt32(in, &mode);
+            binder_status_t st = writeOkStatus(out);
+            return st == STATUS_OK ? AParcel_writeInt32(out, getTouchModeMin(mode)) : st;
         }
 
         case TF_GET_MODE_MAX_VALUE: {
+            int32_t touchId = 0, mode = 0;
+            (void)AParcel_readInt32(in, &touchId);
+            (void)AParcel_readInt32(in, &mode);
             binder_status_t st = writeOkStatus(out);
-            return st == STATUS_OK ? AParcel_writeInt32(out, 1) : st;
+            return st == STATUS_OK ? AParcel_writeInt32(out, getTouchModeMax(mode)) : st;
         }
 
         case TF_GET_MODE_VALUES: {
@@ -659,7 +779,9 @@ static binder_status_t touchFeatureOnTransact(
             pthread_mutex_lock(&gTouchModeLock);
             if (mode >= 0 && mode < 64) cur = gTouchModes[mode];
             pthread_mutex_unlock(&gTouchModeLock);
-            int32_t vals[4] = { cur, 0, 1, 0 };
+            int32_t vals[4] = {
+                cur, getTouchModeDef(mode), getTouchModeMax(mode), getTouchModeMin(mode)
+            };
             binder_status_t st = writeOkStatus(out);
             return st == STATUS_OK ? AParcel_writeInt32Array(out, vals, 4) : st;
         }
@@ -675,10 +797,15 @@ static binder_status_t touchFeatureOnTransact(
             int32_t touchId = 0, mode = 0;
             (void)AParcel_readInt32(in, &touchId);
             (void)AParcel_readInt32(in, &mode);
+            int32_t defVal = getTouchModeDef(mode);
             pthread_mutex_lock(&gTouchModeLock);
-            if (mode >= 0 && mode < 64) gTouchModes[mode] = 0;
+            if (mode >= 0 && mode < 64) gTouchModes[mode] = defVal;
             pthread_mutex_unlock(&gTouchModeLock);
-            if (mode == 10) fodSetActive(false, "ITouchFeature.reset(10)");
+            if (mode == kTouchModeFod) {
+                fodSetActive(false, "ITouchFeature.reset(10)");
+            } else if (mode == kTouchModeDoubleTap) {
+                setGoodixDoubleTap(false, "ITouchFeature.reset(14)");
+            }
             binder_status_t st = writeOkStatus(out);
             return st == STATUS_OK ? AParcel_writeInt32(out, 0) : st;
         }
@@ -692,12 +819,17 @@ static binder_status_t touchFeatureOnTransact(
             st = AParcel_readInt32(in, &value);
             if (st != STATUS_OK) return st;
 
+            int32_t stored = (mode == kTouchModeFod || mode == kTouchModeDoubleTap)
+                                 ? (value != 0 ? 1 : 0)
+                                 : value;
             pthread_mutex_lock(&gTouchModeLock);
-            if (mode >= 0 && mode < 64) gTouchModes[mode] = value;
+            if (mode >= 0 && mode < 64) gTouchModes[mode] = stored;
             pthread_mutex_unlock(&gTouchModeLock);
 
-            if (mode == 10) {
-                fodSetActive(value != 0, "ITouchFeature.setTouchMode(10)");
+            if (mode == kTouchModeFod) {
+                fodSetActive(stored != 0, "ITouchFeature.setTouchMode(10)");
+            } else if (mode == kTouchModeDoubleTap) {
+                setGoodixDoubleTap(stored != 0, "ITouchFeature.setTouchMode(14)");
             }
             st = writeOkStatus(out);
             return st == STATUS_OK ? AParcel_writeInt32(out, 0) : st;
@@ -802,6 +934,10 @@ int main(void) {
         return 1;
     }
 
+    // Synchronize initial mz_gesture_ts / goodix_ts state before accepting AIDL
+    // requests so clients (TouchWakeUpFeatureManager / Keyguard) cannot be clobbered.
+    syncGoodixGestureControl();
+
     AIBinder *tfBinder = AIBinder_new(tfClass, nullptr);
     if (tfBinder) {
         AIBinder_markVintfStability(tfBinder);
@@ -823,10 +959,6 @@ int main(void) {
             ALOGE("Failed to register %s: %d", kDisplayFeatureInstance, st);
         }
     }
-
-    // Pre-enable mz_gesture_ts FOD reporting mask on startup
-    uint8_t initMask[4] = { 0x00, 0x00, 0x00, 0x81 };
-    writeSysfsBin(kPathGestureControl, initMask, sizeof(initMask));
 
     ABinderProcess_joinThreadPool();
     return 0;
