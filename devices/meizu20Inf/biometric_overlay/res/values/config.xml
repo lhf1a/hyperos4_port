@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Goodix GW9628 HIDL 2.1 optical UDFPS: id=0, modality=2 (FINGERPRINT), strength=15 (STRONG) -->
+    <string-array name="config_biometric_sensors" translatable="false">
+        <item>0:2:15</item>
+    </string-array>
+    <!-- Center X, Center Y, Radius for 1368x3192 display (matches X_Y=552,2149 W_H=264,264) -->
+    <integer-array name="config_udfps_sensor_props" translatable="false">
+        <item>684</item>
+        <item>2281</item>
+        <item>132</item>
+    </integer-array>
+</resources>

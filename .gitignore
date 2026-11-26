@@ -8,4 +8,7 @@ downloads/
 *.zip
 *.part
 *.state.json
+*.idsig
+*.jks
+devices/meizu20Inf/biometric_overlay/build/
 __pycache__/

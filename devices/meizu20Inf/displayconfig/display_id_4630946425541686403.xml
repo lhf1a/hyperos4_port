@@ -1,0 +1,141 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<!--
+DisplayDeviceConfig for Meizu 20 INFINITY (m2392, BOE NT37290 1368x3192 120Hz OLED).
+Physical display id: local:4630946425541686403 (port 131).
+-->
+<displayConfiguration>
+    <name>MEIZU 20 INFINITY built-in OLED</name>
+    <densityMapping>
+        <density>
+            <height>3192</height>
+            <width>1368</width>
+            <density>560</density>
+        </density>
+    </densityMapping>
+
+    <screenBrightnessDefault>0.35</screenBrightnessDefault>
+
+    <!-- 12-bit (0..4095) normalized backlight to nits mapping -->
+    <screenBrightnessMap>
+        <point>
+            <value>0.000366256</value>
+            <nits>1.0</nits>
+        </point>
+        <point>
+            <value>0.000854597</value>
+            <nits>2.0</nits>
+        </point>
+        <point>
+            <value>0.001709402</value>
+            <nits>2.35</nits>
+        </point>
+        <point>
+            <value>0.004639805</value>
+            <nits>4.74</nits>
+        </point>
+        <point>
+            <value>0.005616606</value>
+            <nits>5.43</nits>
+        </point>
+        <point>
+            <value>0.013431013</value>
+            <nits>12.84</nits>
+        </point>
+        <point>
+            <value>0.028083028</value>
+            <nits>27.2</nits>
+        </point>
+        <point>
+            <value>0.052503053</value>
+            <nits>50.74</nits>
+        </point>
+        <point>
+            <value>0.076923077</value>
+            <nits>74.32</nits>
+        </point>
+        <point>
+            <value>0.101343101</value>
+            <nits>98.91</nits>
+        </point>
+        <point>
+            <value>0.135531136</value>
+            <nits>134.1</nits>
+        </point>
+        <point>
+            <value>0.184371184</value>
+            <nits>181.4</nits>
+        </point>
+        <point>
+            <value>0.247863248</value>
+            <nits>242.9</nits>
+        </point>
+        <point>
+            <value>0.330891331</value>
+            <nits>323.2</nits>
+        </point>
+        <point>
+            <value>0.37973138</value>
+            <nits>371.9</nits>
+        </point>
+        <point>
+            <value>0.443223443</value>
+            <nits>435.2</nits>
+        </point>
+        <point>
+            <value>0.492063492</value>
+            <nits>484.0</nits>
+        </point>
+        <point>
+            <value>0.4998779</value>
+            <nits>491.6</nits>
+        </point>
+        <point>
+            <value>0.671550672</value>
+            <nits>689.0</nits>
+        </point>
+        <point>
+            <value>0.842490842</value>
+            <nits>886.0</nits>
+        </point>
+        <point>
+            <value>1.0</value>
+            <nits>1086.0</nits>
+        </point>
+    </screenBrightnessMap>
+
+    <refreshRate>
+        <defaultRefreshRate>120</defaultRefreshRate>
+        <defaultPeakRefreshRate>120</defaultPeakRefreshRate>
+    </refreshRate>
+
+    <lightSensor>
+        <type>android.sensor.light</type>
+        <name>stk3376x Ambient Light Sensor Non-wakeup</name>
+    </lightSensor>
+
+    <highBrightnessMode enabled="true">
+        <transitionPoint>0.4998779</transitionPoint>
+        <minimumLux>4475</minimumLux>
+        <timing>
+            <timeWindowSecs>0</timeWindowSecs>
+            <timeMaxSecs>0</timeMaxSecs>
+            <timeMinSecs>0</timeMinSecs>
+        </timing>
+        <thermalStatusLimit>critical</thermalStatusLimit>
+        <allowInLowPowerMode>true</allowInLowPowerMode>
+        <minimumHdrPercentOfScreen>0</minimumHdrPercentOfScreen>
+        <sdrHdrRatioMap>
+            <point>
+                <sdrNits>2.0</sdrNits>
+                <hdrRatio>8.0</hdrRatio>
+            </point>
+            <point>
+                <sdrNits>1086.0</sdrNits>
+                <hdrRatio>8.0</hdrRatio>
+            </point>
+        </sdrHdrRatioMap>
+    </highBrightnessMode>
+
+    <ambientLightHorizonLong>3000</ambientLightHorizonLong>
+    <ambientLightHorizonShort>1000</ambientLightHorizonShort>
+</displayConfiguration>
