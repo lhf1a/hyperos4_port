@@ -287,6 +287,37 @@ if ! grep -q 'vendor\\\.meizu\\\.fod_bridge' "$VENDOR/etc/selinux/vendor_file_co
   printf '/(vendor|system/vendor)/bin/hw/vendor\\.meizu\\.fod_bridge      u:object_r:hal_fingerprint_default_exec:s0\n' >> "$VENDOR/etc/selinux/vendor_file_contexts"
 fi
 
+# Install Meizu 20 Inf (qcom_battmgr) <-> HyperOS 4 IMiCharge V2 AIDL Bridge HAL
+if [ ! -x "$DEV_DIR/micharge_bridge/vendor.xiaomi.hardware.micharge-service" ] || \
+   [ "$DEV_DIR/micharge_bridge/vendor_meizu_micharge_bridge.cpp" -nt "$DEV_DIR/micharge_bridge/vendor.xiaomi.hardware.micharge-service" ]; then
+  bash "$DEV_DIR/micharge_bridge/build.sh"
+fi
+cp -f "$DEV_DIR/micharge_bridge/vendor.xiaomi.hardware.micharge-service" \
+      "$VENDOR/bin/hw/vendor.xiaomi.hardware.micharge-service"
+chmod 0755 "$VENDOR/bin/hw/vendor.xiaomi.hardware.micharge-service"
+
+cat > "$VENDOR/etc/init/vendor.xiaomi.hardware.micharge-service.rc" <<'RCEOF'
+service vendor.xiaomi.hardware.micharge-service /vendor/bin/hw/vendor.xiaomi.hardware.micharge-service
+    class hal
+    user system
+    group system
+    interface aidl vendor.xiaomi.hardware.micharge.IMiCharge/default
+RCEOF
+
+cat > "$VENDOR/etc/vintf/manifest/vendor.xiaomi.hardware.micharge.xml" <<'XMLEOF'
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>vendor.xiaomi.hardware.micharge</name>
+        <version>2</version>
+        <fqname>IMiCharge/default</fqname>
+    </hal>
+</manifest>
+XMLEOF
+
+if ! grep -q 'vendor\\\.xiaomi\\\.hardware\\\.micharge-service' "$VENDOR/etc/selinux/vendor_file_contexts"; then
+  printf '/(vendor|system/vendor)/bin/hw/vendor\\.xiaomi\\.hardware\\.micharge-service      u:object_r:hal_health_default_exec:s0\n' >> "$VENDOR/etc/selinux/vendor_file_contexts"
+fi
+
 # Patch system_ext/framework/miui-services.jar: embed 0%-CPU POLLPRI MeizuFodSpotlight
 # inside system_server and map Goodix GW9628 vendor codes (6,2)/(6,3) for MiuiGxzwIconView
 python3 "$DEV_DIR/fod_spotlight/patch_miui_services.py" \
@@ -320,6 +351,9 @@ if ! grep -q '^vendor\.xiaomi\.hw\.touchfeature\.ITouchFeature/default' "$VENDOR
 fi
 if ! grep -q '^vendor\.xiaomi\.hardware\.displayfeature_aidl\.IDisplayFeature/default' "$VENDOR/etc/selinux/vendor_service_contexts"; then
   printf 'vendor.xiaomi.hardware.displayfeature_aidl.IDisplayFeature/default    u:object_r:vendor_hal_displayfeature_service:s0\n' >> "$VENDOR/etc/selinux/vendor_service_contexts"
+fi
+if ! grep -q '^vendor\.xiaomi\.hardware\.micharge\.IMiCharge/default' "$VENDOR/etc/selinux/vendor_service_contexts"; then
+  printf 'vendor.xiaomi.hardware.micharge.IMiCharge/default                     u:object_r:vendor_hal_micharge_service:s0\n' >> "$VENDOR/etc/selinux/vendor_service_contexts"
 fi
 if ! grep -q '^mi_nfc[[:space:]]' "$SYSEXT/etc/selinux/system_ext_service_contexts"; then
   printf '\nmi_nfc                                         u:object_r:nfc_service:s0\n' >> "$SYSEXT/etc/selinux/system_ext_service_contexts"
@@ -439,6 +473,36 @@ rules = [
     '(allow hal_fingerprint_default system_server_33_0 (binder (call transfer)))',
     '(allow hal_fingerprint_default platform_app_33_0 (binder (call transfer)))',
     '(allow hal_fingerprint_default system_app_33_0 (binder (call transfer)))',
+    # HyperOS 4 IMiCharge V2 AIDL bridge (running in hal_health_default domain)
+    '(type vendor_hal_micharge_service)',
+    '(roletype object_r vendor_hal_micharge_service)',
+    '(typeattributeset service_manager_type (vendor_hal_micharge_service))',
+    '(typeattributeset hal_service_type (vendor_hal_micharge_service))',
+    '(allow hal_health_default servicemanager_33_0 (binder (call transfer)))',
+    '(allow servicemanager_33_0 hal_health_default (dir (search)))',
+    '(allow servicemanager_33_0 hal_health_default (file (read open)))',
+    '(allow servicemanager_33_0 hal_health_default (process (getattr)))',
+    '(allow hal_health_default vendor_hal_micharge_service (service_manager (add find)))',
+    '(allow hal_health_default self (binder (call transfer)))',
+    '(allow hal_health_default sysfs_33_0 (dir (read open search)))',
+    '(allow hal_health_default sysfs_33_0 (file (read getattr open)))',
+    '(allow hal_health_default sysfs_33_0 (lnk_file (read getattr)))',
+    '(allow system_app_33_0 vendor_sysfs_usb_supply (dir (search)))',
+    '(allow system_app_33_0 vendor_sysfs_usb_supply (file (read getattr open)))',
+    '(allow system_app_33_0 vendor_sysfs_battery_supply (dir (search)))',
+    '(allow system_app_33_0 vendor_sysfs_battery_supply (file (read getattr open)))',
+    '(allow system_server_33_0 vendor_hal_micharge_service (service_manager (find)))',
+    '(allow platform_app_33_0 vendor_hal_micharge_service (service_manager (find)))',
+    '(allow system_app_33_0 vendor_hal_micharge_service (service_manager (find)))',
+    '(allow priv_app_33_0 vendor_hal_micharge_service (service_manager (find)))',
+    '(allow system_server_33_0 hal_health_default (binder (call transfer)))',
+    '(allow platform_app_33_0 hal_health_default (binder (call transfer)))',
+    '(allow system_app_33_0 hal_health_default (binder (call transfer)))',
+    '(allow priv_app_33_0 hal_health_default (binder (call transfer)))',
+    '(allow hal_health_default system_server_33_0 (binder (call transfer)))',
+    '(allow hal_health_default platform_app_33_0 (binder (call transfer)))',
+    '(allow hal_health_default system_app_33_0 (binder (call transfer)))',
+    '(allow hal_health_default priv_app_33_0 (binder (call transfer)))',
 ]
 with open(cil_path, "r", encoding="utf-8") as f:
     existing = f.read()
@@ -699,6 +763,10 @@ python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "overlay/Meizu20InfBiometricOverla
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "bin/hw/vendor.meizu.fod_bridge" hal_fingerprint_default_exec 0755
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/init/vendor.meizu.fod_bridge.rc" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/vintf/manifest/vendor.meizu.fod_bridge.xml" vendor_configs_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "bin/hw/vendor.xiaomi.hardware.micharge-service" hal_health_default_exec 0755
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/init/vendor.xiaomi.hardware.micharge-service.rc" vendor_configs_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/vintf/manifest/vendor.xiaomi.hardware.micharge.xml" vendor_configs_file 0644
+
 
 for part in system system_ext product vendor odm; do
   img="$OUT_PARTS/${part}.img"
