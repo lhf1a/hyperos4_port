@@ -9,6 +9,7 @@ HAOTIAN_IMG="$WS/work/haotian_os4/images"
 FLYME_FS="$WS/work/flyme12.5.1/fs"
 STOCK_EROFS="$HERE/stock_erofs"
 KDIST="$WS/work/build_k618/dist"
+ADRENO_DIR="${ADRENO_DIR:-$WS/work/downloads/adreno_0676_77}"
 
 WORK_BUILD="$HERE/work_build"
 OUT="$HERE/out"
@@ -178,6 +179,38 @@ cp -f "$WS/work/ref/build_local_hyperos/common_files/NQNfcNci/NQNfcNci.apk" \
 # Remove unused vui_dmgr_client (no qsap_voiceui daemon on m2392; libar-pal dlopens it
 # optionally and stops the 2s /dev/socket/vuidmgr reconnect error loop when absent)
 rm -f "$VENDOR/lib/libvui_dmgr_client.so" "$VENDOR/lib64/libvui_dmgr_client.so"
+
+# Upgrade 64-bit Adreno 740 GPU user-space stack (V@0676.32 -> V@0676.77, E031.41.03.64)
+# and unsigned SQE microcode (a740_sqe.fw 0x1740158 -> 0x1740181) while keeping
+# OEM-signed a740_zap.* and 32-bit /vendor/lib/* untouched.
+if [ -d "$ADRENO_DIR/lib64" ]; then
+  echo "  applying Adreno 740 V@0676.77 64-bit GPU driver & SQE firmware ..."
+  for _rel in \
+    lib64/egl/eglSubDriverAndroid.so \
+    lib64/egl/libEGL_adreno.so \
+    lib64/egl/libGLESv1_CM_adreno.so \
+    lib64/egl/libGLESv2_adreno.so \
+    lib64/egl/libVkLayer_ADRENO_qprofiler.so \
+    lib64/egl/libq3dtools_adreno.so \
+    lib64/egl/libq3dtools_esx.so \
+    lib64/hw/vulkan.adreno.so \
+    lib64/libCB.so \
+    lib64/libOpenCL.so \
+    lib64/libadreno_app_profiles.so \
+    lib64/libadreno_utils.so \
+    lib64/libgsl.so \
+    lib64/libllvm-glnext.so \
+    lib64/libllvm-qcom.so \
+    lib64/libllvm-qgl.so; do
+    [ -f "$ADRENO_DIR/$_rel" ] || { echo "Missing Adreno blob: $ADRENO_DIR/$_rel" >&2; exit 1; }
+    cp -f "$ADRENO_DIR/$_rel" "$VENDOR/$_rel"
+    chmod 0644 "$VENDOR/$_rel"
+  done
+  if [ -f "$ADRENO_DIR/firmware/a740_sqe.fw" ]; then
+    cp -f "$ADRENO_DIR/firmware/a740_sqe.fw" "$VENDOR/firmware/a740_sqe.fw"
+    chmod 0644 "$VENDOR/firmware/a740_sqe.fw"
+  fi
+fi
 
 # Install Meizu mEngine <-> Xiaomi HyperOS 4 Vibrator Translation HAL
 # (exposes BOTH IVibrator/vibratorfeature + IVibratorExt AND IVibrator/default)
