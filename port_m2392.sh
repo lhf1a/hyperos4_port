@@ -10,7 +10,6 @@ FLYME_FS="$WS/work/flyme12.5.1/fs"
 FLYME_IMG="$WS/work/flyme12.5.1/images"
 STOCK_EROFS="$HERE/stock_erofs"
 KDIST="${KDIST:-$WS/work/build_k618/dist}"
-ADRENO_DIR="${ADRENO_DIR:-$WS/work/downloads/adreno_0676_77}"
 
 WORK_BUILD="${WORK_BUILD:-$HERE/work_build}"
 OUT="${OUT:-$HERE/out}"
@@ -20,6 +19,7 @@ INCLUDE_SU_MANAGER="${INCLUDE_SU_MANAGER:-0}"
 SU_MANAGER_APK="${SU_MANAGER_APK:-$WS/work/downloads/bakasu/BakaSU-arm64-v8a-release.apk}"
 SU_MANAGER_PKG="${SU_MANAGER_PKG:-com.resukisu.resukisu}"
 SU_MANAGER_NAME="${SU_MANAGER_NAME:-BakaSU}"
+ENABLE_EARLY_ADB="${ENABLE_EARLY_ADB:-1}"
 
 DEV_DIR="$HERE/devices/meizu20Inf"
 FIXES="$HERE/fixes"
@@ -506,6 +506,32 @@ if 'package="com.flyme.bxcamera"' not in txt:
     print(f"Added com.flyme.bxcamera to {path}")
 PYEOF
 
+# Redirect HyperOS cameraserver client-package session parameter tag from Xiaomi's
+# "com.xiaomi.sessionparams.clientName" to Flyme's "com.meizu.device.package_name"
+# so Flyme's stock com.qti.chi.override.so dynamically sets vendor.debug.camera.appname
+# for every camera client (preventing the 3rd-party sensor mode 8 override that broke
+# 240fps HFR Slow Motion, 4:3 Photo, and 4:3 Portrait Bokeh on Camera 0 IMX766).
+python3 - "$SYSEXT/lib64/libcameraimpl.so" "$SYSEXT/lib/libcameraimpl.so" <<'PYEOF'
+import os, sys
+old = b"com.xiaomi.sessionparams.clientName\x00"
+new = b"com.meizu.device.package_name\x00\x00\x00\x00\x00\x00\x00"
+assert len(old) == len(new) == 36
+for path in sys.argv[1:]:
+    if not os.path.isfile(path):
+        continue
+    data = bytearray(open(path, "rb").read())
+    if new in data:
+        print(f"Already patched {path}")
+        continue
+    cnt = data.count(old)
+    assert cnt == 1, f"Expected 1 occurrence of clientName tag in {path}, found {cnt}"
+    off = data.index(old)
+    data[off:off + len(new)] = new
+    with open(path, "wb") as f:
+        f.write(data)
+    print(f"Patched {path} at 0x{off:x}: clientName -> com.meizu.device.package_name")
+PYEOF
+
 # Patch services.jar (+ build meizu-brand-compat.jar), SecureElement.apk, and NQNfcNci.apk
 python3 "$FLYME_WALLET_DIR/patch_services_jar.py" "$SYS"
 python3 "$FLYME_WALLET_DIR/patch_secure_element.py" \
@@ -517,37 +543,12 @@ python3 "$FLYME_WALLET_DIR/patch_nqnfcnci.py" "$SYS/app/NQNfcNci"
 # optionally and stops the 2s /dev/socket/vuidmgr reconnect error loop when absent)
 rm -f "$VENDOR/lib/libvui_dmgr_client.so" "$VENDOR/lib64/libvui_dmgr_client.so"
 
-# Upgrade 64-bit Adreno 740 GPU user-space stack (V@0676.32 -> V@0676.77, E031.41.03.64)
-# and unsigned SQE microcode (a740_sqe.fw 0x1740158 -> 0x1740181) while keeping
-# OEM-signed a740_zap.* and 32-bit /vendor/lib/* untouched.
-if [ -d "$ADRENO_DIR/lib64" ]; then
-  echo "  applying Adreno 740 V@0676.77 64-bit GPU driver & SQE firmware ..."
-  for _rel in \
-    lib64/egl/eglSubDriverAndroid.so \
-    lib64/egl/libEGL_adreno.so \
-    lib64/egl/libGLESv1_CM_adreno.so \
-    lib64/egl/libGLESv2_adreno.so \
-    lib64/egl/libVkLayer_ADRENO_qprofiler.so \
-    lib64/egl/libq3dtools_adreno.so \
-    lib64/egl/libq3dtools_esx.so \
-    lib64/hw/vulkan.adreno.so \
-    lib64/libCB.so \
-    lib64/libOpenCL.so \
-    lib64/libadreno_app_profiles.so \
-    lib64/libadreno_utils.so \
-    lib64/libgsl.so \
-    lib64/libllvm-glnext.so \
-    lib64/libllvm-qcom.so \
-    lib64/libllvm-qgl.so; do
-    [ -f "$ADRENO_DIR/$_rel" ] || { echo "Missing Adreno blob: $ADRENO_DIR/$_rel" >&2; exit 1; }
-    cp -f "$ADRENO_DIR/$_rel" "$VENDOR/$_rel"
-    chmod 0644 "$VENDOR/$_rel"
-  done
-  if [ -f "$ADRENO_DIR/firmware/a740_sqe.fw" ]; then
-    cp -f "$ADRENO_DIR/firmware/a740_sqe.fw" "$VENDOR/firmware/a740_sqe.fw"
-    chmod 0644 "$VENDOR/firmware/a740_sqe.fw"
-  fi
-fi
+# Keep stock Flyme 12.5.1 64-bit Adreno 740 user-space stack (V@0676.32) and SQE
+# microcode (a740_sqe.fw 0x1740158) matching stock gmu_gen70200.bin, a740_zap.*,
+# 32-bit /vendor/lib/*, and CamX/ArcSoft vendor blobs.
+# NOTE: Upgrading to V@0676.77 + a740_sqe.fw 0x1740181 without a matching GMU fw
+# caused Portrait mode CP opcode errors / GPU 99% busy hangs, and V@0676.77 UMD
+# broke stock libarcsoft_beautyshot.so Init() (solid-green Front camera preview).
 
 # Install Meizu mEngine <-> Xiaomi HyperOS 4 Vibrator Translation HAL
 # (exposes BOTH IVibrator/vibratorfeature + IVibratorExt AND IVibrator/default)
@@ -1262,6 +1263,7 @@ PYEOF
 
 # Comment out SM8750-specific tango / cust_erofs / ST-NFC / SmartCache / MGLRU / QSPM / empty Flyme use_vulkan props
 sed -i -E 's/^(tango\.(enabled|debug|pretrans[^=]*)=)/# \1/' "$SYS_BP"
+sed -i -E 's/^(media\.settings\.xml=)/# \1/' "$SYS_BP"
 sed -i -E 's/^(ro\.nfc\.st\.oldFW=)/# \1/' "$SYS_BP" "$PROD_BP"
 sed -i -E 's/^(ro\.vendor\.nfc\.reader_only=)/# \1/' "$SYS_BP" "$PROD_BP"
 sed -i -E 's/^(persist\.sys\.powmillet\.enable=)/# \1/' "$PROD_BP"
@@ -1278,6 +1280,26 @@ sed -i '/^import[[:space:]]/d' "$ODM_BP"
 { printf '\n'; cat "$FIXES/system_ext.build.prop"; } >> "$SYSEXT_BP"
 { printf '\n'; cat "$FIXES/product.build.prop"; } >> "$PROD_BP"
 { printf '\n'; cat "$FIXES/vendor.build.prop"; } >> "$VENDOR_BP"
+if [ "$ENABLE_EARLY_ADB" = "1" ]; then
+  echo "  injecting dev early-ADB / adb-root props into vendor/build.prop (ENABLE_EARLY_ADB=1) ..."
+  cat >> "$VENDOR_BP" <<'ADBEOF'
+
+# Dev bring-up early ADB / adb root props (disabled when ENABLE_EARLY_ADB=0 / --profile prod)
+persist.service.adb.enable=1
+persist.service.debuggable=1
+persist.sys.usb.config=mtp,adb
+ro.adb.secure=0
+ro.secure=0
+ro.debuggable=1
+ADBEOF
+else
+  echo "  prod profile (ENABLE_EARLY_ADB=0): skipping early-ADB / adb-root vendor props ..."
+  if grep -nE '^(ro\.debuggable=1|ro\.adb\.secure=0|ro\.secure=0|persist\.service\.adb\.enable=1|persist\.service\.debuggable=1|ro\.force\.debuggable=1)$' \
+      "$SYS_BP" "$SYSEXT_BP" "$PROD_BP" "$VENDOR_BP" "$ODM_BP"; then
+    echo "ERROR: unexpected early-ADB/debuggable prop found in prod build!" >&2
+    exit 1
+  fi
+fi
 { printf '\n'; cat "$FIXES/odm.build.prop"; } >> "$ODM_BP"
 
 VENDOR_PC="$VENDOR/etc/selinux/vendor_property_contexts"
@@ -1392,7 +1414,6 @@ echo "Total dynamic partitions: $TOTAL_SZ / $super_group_size bytes"
   --sparse --output "$OUT/super.img"
 
 echo "=== [7/8] Packing init_boot.img and disabled vbmeta images ==="
-ENABLE_EARLY_ADB="${ENABLE_EARLY_ADB:-1}"
 mkdir -p "$WORK_BUILD/init_boot_unpack"
 python3 "$UNPACK_BOOTIMG" --boot_img "$HAOTIAN_IMG/init_boot.img" --out "$WORK_BUILD/init_boot_unpack"
 INIT_RAMDISK="$WORK_BUILD/init_boot_unpack/ramdisk"

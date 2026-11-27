@@ -58,10 +58,3 @@ ro.vendor.meizu.product.model=M2392
 # vibrator bridge HAL in a vendor-only incremental flash.
 sys.haptic.intensityforkeyboard=true
 
-# TODO(H5): remove early ADB bring-up debug props before daily/release build
-persist.service.adb.enable=1
-persist.service.debuggable=1
-persist.sys.usb.config=mtp,adb
-ro.adb.secure=0
-ro.secure=0
-ro.debuggable=1

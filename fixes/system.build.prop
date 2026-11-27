@@ -1,3 +1,5 @@
 # Target file: system/system/build.prop
 ro.miui.product.home=com.miui.home
 pm.dexopt.shared=verify
+# Flyme SM8550 vendor ships media_profiles_kalama.xml (not media_profiles_vendor.xml)
+media.settings.xml=/vendor/etc/media_profiles_kalama.xml
