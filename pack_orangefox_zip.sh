@@ -5,14 +5,15 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="$(cd "$HERE/../.." && pwd)"
 
 DEV_DIR="$HERE/devices/meizu20Inf"
-OUT="$HERE/out"
+OUT="${OUT:-$HERE/out}"
 OUT_PARTS="$OUT/partitions"
-KDIST="$WS/work/build_k618/dist"
+KDIST="${KDIST:-$WS/work/build_k618/dist}"
 LPMAKE="$WS/work/ref/build_local_hyperos/tools/binary/lpmake"
 FLASHTOOLS_ZIP="$WS/work/ref/build_local_hyperos/tools/flashscript/flashtools.zip"
 
-STAGE="$HERE/work_build/ofox_stage"
-ZIP_NAME="HyperOS4-m2392-k618-OS4.0.4.0-OrangeFox.zip"
+STAGE="${STAGE:-$HERE/work_build/ofox_stage}"
+ZIP_NAME="${ZIP_NAME:-HyperOS4-m2392-k618-OS4.0.4.0-OrangeFox.zip}"
+BUILD_LABEL="${BUILD_LABEL:-Linux 6.18.33 + HyperOS 4 (OS4.0.4.0)}"
 OUT_ZIP="$OUT/$ZIP_NAME"
 
 while IFS='=' read -r _k _v; do
@@ -146,7 +147,7 @@ abort() {
 
 ui_print "============================================="
 ui_print "  Meizu 20 INFINITY (m2392)"
-ui_print "  Linux 6.18.33 + HyperOS 4 (OS4.0.4.0)"
+ui_print "  ${BUILD_LABEL}"
 ui_print "============================================="
 
 if [ -d /dev/block/bootdevice/by-name ]; then

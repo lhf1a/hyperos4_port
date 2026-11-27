@@ -9,12 +9,17 @@ HAOTIAN_IMG="$WS/work/haotian_os4/images"
 FLYME_FS="$WS/work/flyme12.5.1/fs"
 FLYME_IMG="$WS/work/flyme12.5.1/images"
 STOCK_EROFS="$HERE/stock_erofs"
-KDIST="$WS/work/build_k618/dist"
+KDIST="${KDIST:-$WS/work/build_k618/dist}"
 ADRENO_DIR="${ADRENO_DIR:-$WS/work/downloads/adreno_0676_77}"
 
-WORK_BUILD="$HERE/work_build"
-OUT="$HERE/out"
+WORK_BUILD="${WORK_BUILD:-$HERE/work_build}"
+OUT="${OUT:-$HERE/out}"
 OUT_PARTS="$OUT/partitions"
+
+INCLUDE_SU_MANAGER="${INCLUDE_SU_MANAGER:-0}"
+SU_MANAGER_APK="${SU_MANAGER_APK:-$WS/work/downloads/bakasu/BakaSU-arm64-v8a-release.apk}"
+SU_MANAGER_PKG="${SU_MANAGER_PKG:-com.resukisu.resukisu}"
+SU_MANAGER_NAME="${SU_MANAGER_NAME:-BakaSU}"
 
 DEV_DIR="$HERE/devices/meizu20Inf"
 FIXES="$HERE/fixes"
@@ -259,6 +264,38 @@ rm -rf "$SYS/app/Nfc_st" "$SYS/app/NQNfcNci"
 mkdir -p "$SYS/app/NQNfcNci"
 cp -f "$WS/work/ref/build_local_hyperos/common_files/NQNfcNci/NQNfcNci.apk" \
       "$SYS/app/NQNfcNci/NQNfcNci.apk"
+
+# Optional SU Manager preinstall into /product/data-app (auto-installed into /data/app on first boot,
+# required so BakaSU throne_tracker recognizes the manager under /data/app and user can upgrade/uninstall it).
+if [ "$INCLUDE_SU_MANAGER" = "1" ]; then
+  [ -f "$SU_MANAGER_APK" ] || { echo "ERROR: INCLUDE_SU_MANAGER=1 but missing APK: $SU_MANAGER_APK" >&2; exit 1; }
+  echo "  preinstalling $SU_MANAGER_NAME ($SU_MANAGER_PKG) -> /product/data-app/$SU_MANAGER_NAME/$SU_MANAGER_NAME.apk ..."
+  mkdir -p "$PRODUCT/data-app/$SU_MANAGER_NAME"
+  cp -f "$SU_MANAGER_APK" "$PRODUCT/data-app/$SU_MANAGER_NAME/$SU_MANAGER_NAME.apk"
+  chmod 0755 "$PRODUCT/data-app/$SU_MANAGER_NAME"
+  chmod 0644 "$PRODUCT/data-app/$SU_MANAGER_NAME/$SU_MANAGER_NAME.apk"
+  if [ -f "$PRODUCT/etc/removable_apk_info.xml" ]; then
+    python3 - "$PRODUCT/etc/removable_apk_info.xml" "$SU_MANAGER_PKG" "/product/data-app/$SU_MANAGER_NAME/$SU_MANAGER_NAME.apk" <<'PYEOF'
+import sys
+xml_path, pkg, apk_path = sys.argv[1:]
+with open(xml_path, "r", encoding="utf-8") as f:
+    txt = f.read()
+if f"<item>{pkg}</item>" not in txt:
+    marker = '<string-array name="removable_apk_list">'
+    idx = txt.index(marker)
+    end = txt.index("</string-array>", idx)
+    txt = txt[:end] + f"    <item>{pkg}</item>\n" + txt[end:]
+if f"<item>{apk_path}</item>" not in txt:
+    marker = '<string-array name="removable_apk_path_list">'
+    idx = txt.index(marker)
+    end = txt.index("</string-array>", idx)
+    txt = txt[:end] + f"    <item>{apk_path}</item>\n" + txt[end:]
+with open(xml_path, "w", encoding="utf-8") as f:
+    f.write(txt)
+print(f"Registered {pkg} -> {apk_path} in removable_apk_info.xml")
+PYEOF
+  fi
+fi
 
 # Port Flyme 12.5.1 Wallet & NFC stack (MeizuPay + UPTsmService + SmartCard + MzAccount + MzPay + eID)
 # keeping HyperOS 4 Android 17 NQNfcNci JNI/NCI base and original Meizu/UnionPay APK signatures.
@@ -1223,16 +1260,16 @@ for (cid, ctype, fps), res_n in sorted(by_fps_group.items()):
 print(f"Patched & verified {perfboosts_xml}: {patched_configs} Config blocks updated for 30/60/120 Hz mapping.")
 PYEOF
 
-# Comment out SM8750-specific tango / vkpipelinecache / cust_erofs / ST-NFC / SmartCache / MGLRU / QSPM props
+# Comment out SM8750-specific tango / cust_erofs / ST-NFC / SmartCache / MGLRU / QSPM / empty Flyme use_vulkan props
 sed -i -E 's/^(tango\.(enabled|debug|pretrans[^=]*)=)/# \1/' "$SYS_BP"
 sed -i -E 's/^(ro\.nfc\.st\.oldFW=)/# \1/' "$SYS_BP" "$PROD_BP"
 sed -i -E 's/^(ro\.vendor\.nfc\.reader_only=)/# \1/' "$SYS_BP" "$PROD_BP"
 sed -i -E 's/^(persist\.sys\.powmillet\.enable=)/# \1/' "$PROD_BP"
-sed -i -E 's/^(persist\.sys\.enhance_vkpipelinecache\.enable=)/# \1/' "$PROD_BP"
 sed -i -E 's/^(ro\.miui\.(cust_erofs|preinstall_to_data|product_to_cust|cust_img_path)=)/# \1/' "$PROD_BP"
 sed -i -E 's/^(persist\.sys\.stability\.SmartCacheEnable=)/# \1/' "$PROD_BP"
 sed -i -E 's/^(persist\.device_config\.mglru_native\.lru_gen_config=)/# \1/' "$PROD_BP"
 sed -i -E 's/^(ro\.vendor\.qspm\.enable=)/# \1/' "$VENDOR_BP"
+sed -i -E 's/^(ro\.hwui\.use_vulkan=)/# \1/' "$VENDOR_BP"
 
 # Remove import lines from odm/etc/build.prop
 sed -i '/^import[[:space:]]/d' "$ODM_BP"

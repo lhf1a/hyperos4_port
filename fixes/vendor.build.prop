@@ -1,5 +1,6 @@
 # Target file: vendor/build.prop (m2392 Flyme 12.5.1 API-33 vendor + HyperOS 4 props)
 # Display / mi_sf (NT37290_BOE 1368x3192 120/60 Hz OLED; keep 30 Hz wqhd_30 disabled for flicker-free Normal-Mode AOD)
+ro.hwui.use_vulkan=true
 ro.vendor.display.type=oled
 ro.vendor.fps.switch.default=true
 ro.vendor.display.default_fps=60

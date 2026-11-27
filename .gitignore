@@ -1,7 +1,9 @@
 stock_erofs/
 work/
 work_build/
+work_build_*/
 out/
+out_*/
 dl/
 downloads/
 *.img

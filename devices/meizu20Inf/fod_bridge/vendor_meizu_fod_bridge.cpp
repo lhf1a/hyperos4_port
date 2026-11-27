@@ -258,39 +258,59 @@ struct GestureControlState {
     bool fodEnabled;
     bool doubleTapEnabled;
     int32_t nonUiMode;
+    int lastWrittenFod;
+    int lastWrittenDoubleTap;
 };
 
-static GestureControlState gGesture = { PTHREAD_MUTEX_INITIALIZER, false, false, 0 };
+static GestureControlState gGesture = { PTHREAD_MUTEX_INITIALIZER, false, false, 0, -1, -1 };
 
 static void syncGoodixGestureControlLocked(void) {
     const bool blockedByPocket = (gGesture.nonUiMode != 0);
-    const bool effFod = gGesture.fodEnabled && !blockedByPocket;
-    const bool effDoubleTap = gGesture.doubleTapEnabled && !blockedByPocket;
 
-    uint32_t mask = 0;
-    if (effFod) {
-        mask |= kGestureBitFod;
+    // Keep kernel FOD_switch_enable (BIT 24) and Gesture_switch_enable (BIT 4)
+    // aligned with the logical feature state even during pocket NonUI mode so
+    // goodix_meizu_suspend() enters LP gesture mode instead of deep sleep with
+    // IRQ disabled (STATE_OFF -> STATE_DOZE sends DRM_PANEL_EVENT_BLANK_LP,
+    // which cannot wake a deep-suspended touch IC). Gate actual gesture key
+    // emission (0x270/KEY_WAKEUP and 0x272) via mz_gesture_ts BIT(31)
+    // (gesture_state), which drops all reports when 0.
+    uint32_t hwMask = 0;
+    if (gGesture.fodEnabled) {
+        hwMask |= kGestureBitFod;
     }
-    if (effDoubleTap) {
-        mask |= kGestureBitDoubleTap;
+    if (gGesture.doubleTapEnabled) {
+        hwMask |= kGestureBitDoubleTap;
     }
-    if (mask != 0) {
-        mask |= kGestureBitEnable;
+    uint32_t control = hwMask;
+    if (hwMask != 0 && !blockedByPocket) {
+        control |= kGestureBitEnable;
+    }
+
+    // Write fod_en and double_en BEFORE gesture_control because goodix_ts's
+    // double_en store calls mz_gesture_set_mask_bits(), which would re-set
+    // BIT(31) (gesture_state=1) if written afterward.
+    int fodVal = gGesture.fodEnabled ? 1 : 0;
+    if (gGesture.lastWrittenFod != fodVal) {
+        if (writeSysfsStr(kPathGoodixFodEn, fodVal ? "1" : "0")) {
+            gGesture.lastWrittenFod = fodVal;
+        }
+    }
+    int dtVal = gGesture.doubleTapEnabled ? 1 : 0;
+    if (gGesture.lastWrittenDoubleTap != dtVal) {
+        if (writeSysfsStrOptional(kPathGoodixDoubleEn, dtVal ? "1" : "0")) {
+            gGesture.lastWrittenDoubleTap = dtVal;
+        }
     }
 
     uint8_t le[4] = {
-        (uint8_t)(mask & 0xffu),
-        (uint8_t)((mask >> 8) & 0xffu),
-        (uint8_t)((mask >> 16) & 0xffu),
-        (uint8_t)((mask >> 24) & 0xffu),
+        (uint8_t)(control & 0xffu),
+        (uint8_t)((control >> 8) & 0xffu),
+        (uint8_t)((control >> 16) & 0xffu),
+        (uint8_t)((control >> 24) & 0xffu),
     };
     if (!writeSysfsBin(kPathGestureControl, le, sizeof(le))) {
-        ALOGW("write(%s, 0x%08x) failed: %s", kPathGestureControl, mask, strerror(errno));
+        ALOGW("write(%s, 0x%08x) failed: %s", kPathGestureControl, control, strerror(errno));
     }
-    // goodix_meizu.c fod_en_store only toggles FOD_switch_enable so writing it
-    // while awake is safe; keep gesture/double_en synchronized on best-effort.
-    writeSysfsStr(kPathGoodixFodEn, effFod ? "1" : "0");
-    writeSysfsStrOptional(kPathGoodixDoubleEn, effDoubleTap ? "1" : "0");
 }
 
 static void syncGoodixGestureControl(void) {
@@ -407,11 +427,11 @@ static void fodSetActive(bool active, const char *source) {
     }
 }
 
-static void fodSetFingerPressed(bool pressed, const char *source) {
+static bool fodSetFingerPressed(bool pressed, const char *source) {
     pthread_mutex_lock(&gFod.lock);
     if (pressed && gFod.nonUiBlocked) {
         pthread_mutex_unlock(&gFod.lock);
-        return;
+        return false;
     }
     if (gFod.fingerPressed != pressed) {
         gFod.fingerPressed = pressed;
@@ -423,6 +443,7 @@ static void fodSetFingerPressed(bool pressed, const char *source) {
         pthread_cond_broadcast(&gFod.cond);
     }
     pthread_mutex_unlock(&gFod.lock);
+    return true;
 }
 
 static void fodCleanupCaptureLocked(void) {
@@ -634,7 +655,9 @@ static void *evdevMonitorThread(void *) {
         TouchSlot slots[16];
         memset(slots, 0, sizeof(slots));
         int curSlot = 0;
+        bool btnTouchDown = false;
         bool keyFodDown = false;
+        bool keyFodEdgeDown = false;
         bool coordFodDown = false;
         bool reportedDown = false;
 
@@ -667,9 +690,22 @@ static void *evdevMonitorThread(void *) {
                 const struct input_event &ev = evs[i];
                 if (ev.type == EV_KEY) {
                     if (ev.code == kKeyMeizuFod) {
-                        keyFodDown = (ev.value != 0);
-                    } else if (ev.code == BTN_TOUCH && ev.value == 0) {
-                        for (int s = 0; s < 16; s++) slots[s].active = false;
+                        bool down = (ev.value != 0);
+                        if (down && !keyFodDown) {
+                            keyFodEdgeDown = true;
+                        }
+                        keyFodDown = down;
+                        // In LP/AOD mode (goodix_meizu_lp_event), FOD lift (0x55)
+                        // emits only EV_KEY 0x272=0 without BTN_TOUCH=0 or
+                        // ABS_MT_TRACKING_ID=-1; clear stale LP slot state.
+                        if (!down && !btnTouchDown) {
+                            for (int s = 0; s < 16; s++) slots[s].active = false;
+                        }
+                    } else if (ev.code == BTN_TOUCH) {
+                        btnTouchDown = (ev.value != 0);
+                        if (!btnTouchDown) {
+                            for (int s = 0; s < 16; s++) slots[s].active = false;
+                        }
                     }
                 } else if (ev.type == EV_ABS) {
                     if (ev.code == ABS_MT_SLOT) {
@@ -682,24 +718,34 @@ static void *evdevMonitorThread(void *) {
                         slots[curSlot].y = (int32_t)(((int64_t)ev.value * kScreenH) / (maxY + 1));
                     }
                 } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
-                    int32_t r2Thresh = coordFodDown ? kFodExitR2 : kFodEnterR2;
+                    // Only evaluate MT coordinates when BTN_TOUCH is active
+                    // (normal awake touch). In LP/AOD mode BTN_TOUCH is never
+                    // emitted, so LP FOD is governed strictly by key 0x272
+                    // (which mz_gesture_ts cleanly gates via BIT 31 in pocket).
                     bool inZone = false;
-                    for (int s = 0; s < 16; s++) {
-                        if (!slots[s].active) continue;
-                        int32_t dx = slots[s].x - kFodCenterX;
-                        int32_t dy = slots[s].y - kFodCenterY;
-                        if (dx * dx + dy * dy <= r2Thresh) {
-                            inZone = true;
-                            break;
+                    if (btnTouchDown) {
+                        int32_t r2Thresh = coordFodDown ? kFodExitR2 : kFodEnterR2;
+                        for (int s = 0; s < 16; s++) {
+                            if (!slots[s].active) continue;
+                            int32_t dx = slots[s].x - kFodCenterX;
+                            int32_t dy = slots[s].y - kFodCenterY;
+                            if (dx * dx + dy * dy <= r2Thresh) {
+                                inZone = true;
+                                break;
+                            }
                         }
                     }
 
                     coordFodDown = inZone;
                     bool nowDown = keyFodDown || coordFodDown;
-                    if (nowDown != reportedDown) {
-                        reportedDown = nowDown;
-                        fodSetFingerPressed(nowDown, keyFodDown ? "key_0x272" : "mt_coord");
+                    if (nowDown != reportedDown || (keyFodEdgeDown && nowDown)) {
+                        if (fodSetFingerPressed(nowDown, keyFodDown ? "key_0x272" : "mt_coord")) {
+                            reportedDown = nowDown;
+                        } else if (!nowDown) {
+                            reportedDown = false;
+                        }
                     }
+                    keyFodEdgeDown = false;
                 }
             }
         }
