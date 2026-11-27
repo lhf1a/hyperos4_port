@@ -27,8 +27,10 @@ persist.vendor.sys.fp.fod.location.X_Y=552,2149
 persist.vendor.sys.fp.fod.size.width_height=264,264
 persist.vendor.sys.fp.fod.delay.fingerdown.ms=20
 
-# Touch features (bit 0 = double-tap-to-wake via ITouchFeature mode 14 -> vendor.meizu.fod_bridge)
-ro.vendor.touchfeature.type=1
+# Touch features:
+#   bit 0 (0x01) = double-tap-to-wake (ITouchFeature mode 14 -> vendor.meizu.fod_bridge)
+#   bit 7 (0x80) = FOD NonUI pocket anti-accidental-touch sensor (0x1fa2653 wakeup -> ITouchFeature mode 17)
+ro.vendor.touchfeature.type=129
 
 # SM8550 has native AArch32 EL0; keep haotian tango32 translator disabled
 ro.vendor.native_32bit=true
@@ -39,6 +41,21 @@ vendor.perf.dolphin.enable=false
 # Disable QSPM client probes (HyperOS 4 libtrigger-handler.so polls missing AIDL
 # vendor.qti.qspmhal.IQspmhal/default ~3/s on API-33 HIDL-only vendor, spamming servicemanager)
 ro.vendor.qspm.enable=false
+
+# Enable full NFC HCE + eSE card emulation (override haotian mi_ext reader_only=1)
+ro.vendor.nfc.reader_only=0
+
+# Expose auxiliary & privileged cameras to Flyme XjCamera (com.flyme.bxcamera)
+vendor.camera.aux.packagelist=com.flyme.bxcamera,org.codeaurora.snapcam
+persist.vendor.camera.privapp.list=com.flyme.bxcamera,org.codeaurora.snapcam
+ro.vendor.camera.no_vts=1
+ro.vendor.meizu.product.model=M2392
+
+# Haptic keyboard intensity slider support (matches stock Xiaomi odm/etc/build.prop).
+# IMEs (com.baidu.input_mi etc.) only use the per-key suitIntensity path when true.
+# Lives in vendor (vendor_init may set exported_default_prop) so it ships with the
+# vibrator bridge HAL in a vendor-only incremental flash.
+sys.haptic.intensityforkeyboard=true
 
 # TODO(H5): remove early ADB bring-up debug props before daily/release build
 persist.service.adb.enable=1

@@ -29,3 +29,7 @@ ro.vendor.native_32bit        u:object_r:exported_default_prop:s0
 sys.haptic.                   u:object_r:exported_default_prop:s0
 ro.haptic.                    u:object_r:exported_default_prop:s0
 vendor.perf.dolphin.enable    u:object_r:exported_default_prop:s0
+ro.vendor.nfc.                u:object_r:exported_default_prop:s0
+vendor.camera.aux.            u:object_r:exported_default_prop:s0
+ro.vendor.camera.             u:object_r:exported_default_prop:s0
+ro.vendor.meizu.              u:object_r:exported_default_prop:s0

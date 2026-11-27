@@ -15,35 +15,53 @@ sys.haptic.dynamiceffect.richtap.version=1.0
 ro.haptic.vibrate_ex.enabled=true
 ro.haptic.default_level=1
 
-# Xiaomi HapticFeedbackUtil effect ID map (translated to Meizu mEngine HE 1.0 in HAL)
-sys.haptic.tap.normal=0
-sys.haptic.tap.light=2
-sys.haptic.down=10
-sys.haptic.up=11
-sys.haptic.long.press=5
-sys.haptic.flick=12
-sys.haptic.flick.light=13
-sys.haptic.switch=14
-sys.haptic.mesh.heavy=15
-sys.haptic.mesh.normal=16
-sys.haptic.mesh.light=17
-sys.haptic.popup.normal=3
-sys.haptic.popup.light=4
-sys.haptic.pickup=18
-sys.haptic.scroll.edge=19
-sys.haptic.trigger.drawer=20
-sys.haptic.hold=22
-sys.haptic.boundary_spatial=19
-sys.haptic.boundary_time=20
-sys.haptic.button_large=24
-sys.haptic.button_middle=25
-sys.haptic.button_small=26
-sys.haptic.gear_light=27
-sys.haptic.gear_heavy=28
-sys.haptic.keyboard=23
-sys.haptic.alert=1
-sys.haptic.zaxis_switch=14
+# Xiaomi HapticFeedbackUtil effect ID + strength tier map (<effectId>,<strength 0|1|2>;
+# 2-element format required by HyperOS HapticFeedbackUtil.performHapticFeedback)
+sys.haptic.tap.normal=0,2
+sys.haptic.tap.light=2,2
+sys.haptic.down=10,2
+sys.haptic.down.normal=2
+sys.haptic.down.strong=5
+sys.haptic.down.weak=0
+sys.haptic.up=11,2
+sys.haptic.long.press=5,1
+sys.haptic.flick=12,2
+sys.haptic.flick.light=13,2
+sys.haptic.switch=14,2
+sys.haptic.mesh.heavy=15,2
+sys.haptic.mesh.normal=16,2
+sys.haptic.mesh.light=17,1
+sys.haptic.popup.normal=3,2
+sys.haptic.popup.light=4,1
+sys.haptic.pickup=18,2
+sys.haptic.scroll.edge=19,0
+sys.haptic.trigger.drawer=20,0
+sys.haptic.hold=22,0
+sys.haptic.boundary_spatial=19,2
+sys.haptic.boundary_time=20,2
+sys.haptic.button_large=24,2
+sys.haptic.button_middle=25,2
+sys.haptic.button_small=26,2
+sys.haptic.gear_light=27,2
+sys.haptic.gear_heavy=28,2
+sys.haptic.keyboard=7,2
+sys.haptic.alert=1,2
+sys.haptic.zaxis_switch=14,2
 
 # Disable Xiaomi OOT SmartCache (absent on mainline Linux 6.18) so MGLRU stays enabled (0x7)
 persist.sys.stability.SmartCacheEnable=false
 persist.device_config.mglru_native.lru_gen_config=all
+
+# Disable HyperOS pre-release benchmark/device-info firewall (RestrictAppNetManager):
+# Xiaomi Cloud only sets persist.sys.released=true for Xiaomi Build.DEVICE codenames,
+# leaving non-Xiaomi ports (meizu20Inf) blocking 3DMark, Geekbench, etc. via netd MiuiFireRule.
+persist.sys.released=true
+
+# Flyme Wallet / UnionPay CUPTSM / SmartCard device props (non-invasive; global ro.product.brand stays Xiaomi)
+ro.product.cuptsm=MEIZU|ESE|01|02
+ro.product.flyme.model=M2392
+ro.meizu.product.model=M2392
+ro.build.flyme.version=12
+ro.flyme.version.id=AQ3A.250129.001_
+ro.meizu.project.id=mars-12
+ro.flyme.published=true

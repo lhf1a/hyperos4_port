@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.xiaomi.finddevice"
-    android:versionCode="26000000"
-    android:versionName="26.0.0-m2392-stub">
+    android:versionCode="26000001"
+    android:versionName="26.0.1-m2392-stub">
 
     <uses-sdk
         android:minSdkVersion="33"
@@ -24,5 +24,14 @@
             android:name="com.xiaomi.finddevice.v2.FindDeviceStatusManagerService"
             android:directBootAware="true"
             android:exported="true" />
+
+        <service
+            android:name="com.xiaomi.finddevice.v2.SecurityDeviceCredentialService"
+            android:directBootAware="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.xiaomi.finddevice.action.BIND_SECURITY_DEVICE_CREDENTIAL" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

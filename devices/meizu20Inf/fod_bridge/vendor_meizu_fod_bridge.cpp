@@ -107,6 +107,7 @@ static const char *kPathGestureControl = "/sys/devices/platform/mx-gs/gesture_co
 // ITouchFeature mode IDs (miui/util/ITouchFeature)
 static const int32_t kTouchModeFod       = 10; // TOUCH_FOD_ENABLE
 static const int32_t kTouchModeDoubleTap = 14; // TOUCH_DOUBLETAP_MODE
+static const int32_t kTouchModeNonUi     = 17; // TOUCH_NONUI_MODE (0=off, 1/2=pocket)
 
 // mz_gesture_ts gesture_control little-endian u32 mask bits (mz_gesture_ts.c):
 //   BIT(4)  = 0x00000010 -> key 0x270 (position 5, double-tap -> KEY_WAKEUP)
@@ -256,16 +257,21 @@ struct GestureControlState {
     pthread_mutex_t lock;
     bool fodEnabled;
     bool doubleTapEnabled;
+    int32_t nonUiMode;
 };
 
-static GestureControlState gGesture = { PTHREAD_MUTEX_INITIALIZER, false, false };
+static GestureControlState gGesture = { PTHREAD_MUTEX_INITIALIZER, false, false, 0 };
 
 static void syncGoodixGestureControlLocked(void) {
+    const bool blockedByPocket = (gGesture.nonUiMode != 0);
+    const bool effFod = gGesture.fodEnabled && !blockedByPocket;
+    const bool effDoubleTap = gGesture.doubleTapEnabled && !blockedByPocket;
+
     uint32_t mask = 0;
-    if (gGesture.fodEnabled) {
+    if (effFod) {
         mask |= kGestureBitFod;
     }
-    if (gGesture.doubleTapEnabled) {
+    if (effDoubleTap) {
         mask |= kGestureBitDoubleTap;
     }
     if (mask != 0) {
@@ -283,8 +289,8 @@ static void syncGoodixGestureControlLocked(void) {
     }
     // goodix_meizu.c fod_en_store only toggles FOD_switch_enable so writing it
     // while awake is safe; keep gesture/double_en synchronized on best-effort.
-    writeSysfsStr(kPathGoodixFodEn, gGesture.fodEnabled ? "1" : "0");
-    writeSysfsStrOptional(kPathGoodixDoubleEn, gGesture.doubleTapEnabled ? "1" : "0");
+    writeSysfsStr(kPathGoodixFodEn, effFod ? "1" : "0");
+    writeSysfsStrOptional(kPathGoodixDoubleEn, effDoubleTap ? "1" : "0");
 }
 
 static void syncGoodixGestureControl(void) {
@@ -321,6 +327,7 @@ struct FodState {
     pthread_mutex_t lock;
     pthread_cond_t cond;
     bool fodActive;
+    bool nonUiBlocked;
     bool fingerPressed;
     bool pressSignaled;
     bool hbmOn;
@@ -338,11 +345,40 @@ static void fodInitState(void) {
     pthread_cond_init(&gFod.cond, &attr);
     pthread_condattr_destroy(&attr);
     gFod.fodActive = false;
+    gFod.nonUiBlocked = false;
     gFod.fingerPressed = false;
     gFod.pressSignaled = false;
     gFod.hbmOn = false;
     gFod.fingerDownSent = false;
     gFod.gen = 0;
+}
+
+static void setGoodixNonUiMode(int32_t mode, const char *source) {
+    bool changed = false;
+    pthread_mutex_lock(&gGesture.lock);
+    if (gGesture.nonUiMode != mode) {
+        gGesture.nonUiMode = mode;
+        changed = true;
+    }
+    syncGoodixGestureControlLocked();
+    pthread_mutex_unlock(&gGesture.lock);
+
+    bool blocked = (mode != 0);
+    pthread_mutex_lock(&gFod.lock);
+    if (gFod.nonUiBlocked != blocked) {
+        gFod.nonUiBlocked = blocked;
+        if (blocked && gFod.fingerPressed) {
+            gFod.fingerPressed = false;
+            gFod.gen++;
+            pthread_cond_broadcast(&gFod.cond);
+        }
+    }
+    pthread_mutex_unlock(&gFod.lock);
+
+    if (changed) {
+        ALOGI("Pocket NonUI mode=%d (%s, source=%s)",
+              mode, blocked ? "TOUCH_GESTURES_BLOCKED" : "TOUCH_GESTURES_RESTORED", source);
+    }
 }
 
 static void fodSetActive(bool active, const char *source) {
@@ -373,6 +409,10 @@ static void fodSetActive(bool active, const char *source) {
 
 static void fodSetFingerPressed(bool pressed, const char *source) {
     pthread_mutex_lock(&gFod.lock);
+    if (pressed && gFod.nonUiBlocked) {
+        pthread_mutex_unlock(&gFod.lock);
+        return;
+    }
     if (gFod.fingerPressed != pressed) {
         gFod.fingerPressed = pressed;
         gFod.gen++;
@@ -722,6 +762,8 @@ static int32_t getTouchModeMin(int32_t mode) {
 
 static int32_t getTouchModeMax(int32_t mode) {
     switch (mode) {
+        case kTouchModeNonUi:
+            return 2;
         case kTouchModeFod:
         case kTouchModeDoubleTap:
         default:
@@ -805,6 +847,8 @@ static binder_status_t touchFeatureOnTransact(
                 fodSetActive(false, "ITouchFeature.reset(10)");
             } else if (mode == kTouchModeDoubleTap) {
                 setGoodixDoubleTap(false, "ITouchFeature.reset(14)");
+            } else if (mode == kTouchModeNonUi) {
+                setGoodixNonUiMode(0, "ITouchFeature.reset(17)");
             }
             binder_status_t st = writeOkStatus(out);
             return st == STATUS_OK ? AParcel_writeInt32(out, 0) : st;
@@ -830,6 +874,8 @@ static binder_status_t touchFeatureOnTransact(
                 fodSetActive(stored != 0, "ITouchFeature.setTouchMode(10)");
             } else if (mode == kTouchModeDoubleTap) {
                 setGoodixDoubleTap(stored != 0, "ITouchFeature.setTouchMode(14)");
+            } else if (mode == kTouchModeNonUi) {
+                setGoodixNonUiMode(stored, "ITouchFeature.setTouchMode(17)");
             }
             st = writeOkStatus(out);
             return st == STATUS_OK ? AParcel_writeInt32(out, 0) : st;

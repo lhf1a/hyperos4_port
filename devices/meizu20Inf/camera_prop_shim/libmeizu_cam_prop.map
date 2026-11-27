@@ -1,0 +1,12 @@
+LIBC {
+  global:
+    __system_property_get;
+    __system_property_find;
+  local:
+    *;
+};
+
+MEIZU_CAM_PROP {
+  global:
+    property_get;
+};

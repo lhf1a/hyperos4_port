@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.android.camera"
+    android:versionCode="26000001"
+    android:versionName="26.0.1-m2392-flyme-bridge">
+
+    <uses-sdk
+        android:minSdkVersion="33"
+        android:targetSdkVersion="35" />
+
+    <queries>
+        <package android:name="com.flyme.bxcamera" />
+        <package android:name="com.miui.gallery" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:directBootAware="true"
+        android:extractNativeLibs="false"
+        android:label="MiuiCameraBridge">
+
+        <!-- Satisfies HyperOS MIUIGallery SpecialTypesProvider query when stock MiuiCamera is removed -->
+        <provider
+            android:name="com.xiaomi.camera.parallelservice.provider.ParallelProcessProvider"
+            android:authorities="com.xiaomi.camera.parallelservice.provider.SpecialTypesProvider"
+            android:directBootAware="true"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:syncable="false" />
+
+        <!-- Forwards HyperOS Lockscreen camera, ShortCutActionsUtils, and Gallery camera launches to Flyme Camera -->
+        <activity
+            android:name="com.android.camera.Camera"
+            android:directBootAware="true"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay"
+            android:turnScreenOn="true" />
+
+        <activity
+            android:name="com.android.camera.VoiceCamera"
+            android:directBootAware="true"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay"
+            android:turnScreenOn="true" />
+
+        <receiver
+            android:name="com.android.camera.snap.SnapKeyReceiver"
+            android:directBootAware="true"
+            android:exported="true" />
+
+        <!-- Bridges Flyme Camera thumbnail tap (com.meizu.gallery.action.CAMERA_VIEW) to HyperOS Gallery -->
+        <activity
+            android:name="com.android.camera.GalleryBridgeActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="com.meizu.gallery.action.CAMERA_VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

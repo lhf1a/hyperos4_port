@@ -7,6 +7,7 @@ WS="$(cd "$HERE/../.." && pwd)"
 HAOTIAN_FS="$WS/work/haotian_os4/fs"
 HAOTIAN_IMG="$WS/work/haotian_os4/images"
 FLYME_FS="$WS/work/flyme12.5.1/fs"
+FLYME_IMG="$WS/work/flyme12.5.1/images"
 STOCK_EROFS="$HERE/stock_erofs"
 KDIST="$WS/work/build_k618/dist"
 ADRENO_DIR="${ADRENO_DIR:-$WS/work/downloads/adreno_0676_77}"
@@ -19,6 +20,7 @@ DEV_DIR="$HERE/devices/meizu20Inf"
 FIXES="$HERE/fixes"
 EROFS_CFG="$HERE/lib/erofs_config.py"
 
+EXTRACT_EROFS="$WS/work/ref/hyperos_oneplus/bin/Linux/x86_64/extract.erofs"
 MKFS_EROFS="$WS/work/ref/hyperos_oneplus/bin/Linux/x86_64/mkfs.erofs"
 LPMAKE="$WS/work/ref/build_local_hyperos/tools/binary/lpmake"
 MKBOOTIMG="$WS/work/tools/bin/mkbootimg.py"
@@ -72,6 +74,51 @@ echo "=== [2/8] Folding mi_ext and mi_product ==="
 if [ -d "$HAOTIAN_FS/mi_ext/product" ]; then
   cp -a "$HAOTIAN_FS/mi_ext/product/." "$PRODUCT/"
 fi
+if [ -d "$PRODUCT/ai/taiyi" ]; then
+  # AIService (Taiyi) hardcodes /mi_ext/product/ai/taiyi when scanning prebuilt
+  # configs/models/plugins. Expose only ai/taiyi under /mi_ext/product (not all
+  # of /product) to avoid duplicate APK/overlay scans.
+  mkdir -p "$WORK_BUILD/system/mi_ext/product/ai"
+  ln -sfn /product/ai/taiyi "$WORK_BUILD/system/mi_ext/product/ai/taiyi"
+  # haotian's QNN plugin ships SM8750 Hexagon V79 libs, whereas m2392 (SM8550)
+  # has Hexagon V73 CDSP. Swap in the matching QNN HTP V73 libs from
+  # system_ext/lib64/litert while leaving the signed plugin APK and taiyi_hash.json untouched.
+  QNN_TAIYI="$PRODUCT/ai/taiyi/plugin/qcom_qnn_v2_36_0_v79/3/plugin-qcom_qnn-qcom_qnn_v2_36_0_v79-4.taiyi"
+  LITERT_DIR="$SYSEXT/lib64/litert"
+  if [ -f "$QNN_TAIYI" ] && [ -f "$LITERT_DIR/libQnnHtpV73Skel.so" ]; then
+    python3 - "$QNN_TAIYI" "$LITERT_DIR" <<'PYEOF'
+import os, sys, zipfile
+taiyi_path, litert_dir = sys.argv[1], sys.argv[2]
+replace_map = {
+    "lib/arm64-v8a/libQnnHtp.so": os.path.join(litert_dir, "libQnnHtp.so"),
+    "lib/arm64-v8a/libQnnSystem.so": os.path.join(litert_dir, "libQnnSystem.so"),
+    "lib/arm64-v8a/libQnnHtpV79Stub.so": os.path.join(litert_dir, "libQnnHtpV79Stub.so"),
+    "lib/arm64-v8a/libQnnHtpV73Stub.so": os.path.join(litert_dir, "libQnnHtpV73Stub.so"),
+    "lib/arm64-v8a/libQnnHtpV73Skel.so": os.path.join(litert_dir, "libQnnHtpV73Skel.so"),
+}
+drop_entries = {"lib/arm64-v8a/libQnnHtpV79Skel.so"}
+for dst, src in replace_map.items():
+    assert os.path.isfile(src), f"Missing SM8550 QNN lib: {src}"
+tmp_path = taiyi_path + ".tmp"
+written = set()
+with zipfile.ZipFile(taiyi_path, "r") as zin, zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+    for item in zin.infolist():
+        if item.filename in drop_entries:
+            continue
+        if item.filename in replace_map:
+            zout.write(replace_map[item.filename], item.filename)
+            written.add(item.filename)
+        else:
+            zout.writestr(item, zin.read(item.filename))
+            written.add(item.filename)
+    for dst, src in replace_map.items():
+        if dst not in written:
+            zout.write(src, dst)
+os.replace(tmp_path, taiyi_path)
+print(f"Patched {os.path.basename(taiyi_path)} with SM8550 Hexagon V73 QNN libs.")
+PYEOF
+  fi
+fi
 if [ -d "$HAOTIAN_FS/mi_ext/system" ]; then
   cp -a "$HAOTIAN_FS/mi_ext/system/." "$SYS/"
 fi
@@ -82,7 +129,7 @@ src, prod_bp, sys_bp = sys.argv[1:]
 lines = []
 with open(src, "r", encoding="utf-8") as f:
     for line in f:
-        if line.startswith("ro.vendor.build.ab_ota_partitions="):
+        if line.startswith(("ro.vendor.build.ab_ota_partitions=", "ro.vendor.nfc.reader_only=")):
             continue
         if line.strip() == "ro.product.mod_device=haotian":
             line = "ro.product.mod_device=meizu20Inf\n"
@@ -141,11 +188,22 @@ rm -rf \
   "$SYSEXT/priv-app/qcrilmsgtunnel" \
   "$PRODUCT/priv-app/MiuiCamera" \
   "$PRODUCT/priv-app/MIUIFindDeviceCN" \
+  "$PRODUCT/app/MITSMClient" \
+  "$PRODUCT/app/UPTsmService" \
+  "$PRODUCT/app/MINextpay" \
   "$PRODUCT/etc/permissions/cn.google.services.xml" \
   "$PRODUCT/etc/device_features/haotian.xml" \
-  "$PRODUCT/etc/displayconfig/display_id_4630946654109872275.xml"
+  "$PRODUCT/etc/displayconfig/display_id_4630946654109872275.xml" \
+  "$SYSEXT/etc/permissions/com.nxp.nfc.xml" \
+  "$SYSEXT/framework/com.nxp.nfc.jar" \
+  "$SYSEXT/framework/com.nxp.nfc.jar.fsv_meta" \
+  "$SYSEXT/framework/oat/arm/com.nxp.nfc."* \
+  "$SYSEXT/framework/oat/arm64/com.nxp.nfc."* \
+  "$SYSEXT/framework/com.nxp.nfc.nq.jar.fsv_meta" \
+  "$SYSEXT/framework/oat/arm/com.nxp.nfc.nq."* \
+  "$SYSEXT/framework/oat/arm64/com.nxp.nfc.nq."*
 
-mkdir -p "$PRODUCT/app/MIUIFindDeviceCN" "$PRODUCT/etc/device_features" "$PRODUCT/etc/displayconfig" "$PRODUCT/etc/sysconfig" "$VENDOR/etc/displayconfig" "$VENDOR/overlay"
+mkdir -p "$PRODUCT/app/MIUIFindDeviceCN" "$PRODUCT/app/MiuiCameraParallelStub" "$PRODUCT/etc/device_features" "$PRODUCT/etc/displayconfig" "$PRODUCT/etc/sysconfig" "$VENDOR/etc/displayconfig" "$VENDOR/overlay"
 if [ ! -f "$DEV_DIR/finddevice_stub/MIUIFindDeviceCN.apk" ] || \
    [ -n "$(find "$DEV_DIR/finddevice_stub/src" "$DEV_DIR/finddevice_stub/AndroidManifest.xml" -newer "$DEV_DIR/finddevice_stub/MIUIFindDeviceCN.apk" 2>/dev/null)" ]; then
   bash "$DEV_DIR/finddevice_stub/build.sh"
@@ -153,6 +211,16 @@ fi
 cp -f "$DEV_DIR/finddevice_stub/MIUIFindDeviceCN.apk" "$PRODUCT/app/MIUIFindDeviceCN/MIUIFindDeviceCN.apk"
 chmod 0755 "$PRODUCT/app/MIUIFindDeviceCN"
 chmod 0644 "$PRODUCT/app/MIUIFindDeviceCN/MIUIFindDeviceCN.apk"
+# HyperOS 4 MIUIGallery (libapp_gallery.so) unconditionally accesses
+# content://com.xiaomi.camera.parallelservice.provider.SpecialTypesProvider/processing
+# and aborts via Rust Result::unwrap() when stock MiuiCamera is removed.
+if [ ! -f "$DEV_DIR/camera_parallel_stub/MiuiCameraParallelStub.apk" ] || \
+   [ -n "$(find "$DEV_DIR/camera_parallel_stub/src" "$DEV_DIR/camera_parallel_stub/AndroidManifest.xml" -newer "$DEV_DIR/camera_parallel_stub/MiuiCameraParallelStub.apk" 2>/dev/null)" ]; then
+  bash "$DEV_DIR/camera_parallel_stub/build.sh"
+fi
+cp -f "$DEV_DIR/camera_parallel_stub/MiuiCameraParallelStub.apk" "$PRODUCT/app/MiuiCameraParallelStub/MiuiCameraParallelStub.apk"
+chmod 0755 "$PRODUCT/app/MiuiCameraParallelStub"
+chmod 0644 "$PRODUCT/app/MiuiCameraParallelStub/MiuiCameraParallelStub.apk"
 cp -f "$FIXES/m2392_disable_finddevice.xml" "$PRODUCT/etc/sysconfig/m2392_disable_finddevice.xml"
 chmod 0644 "$PRODUCT/etc/sysconfig/m2392_disable_finddevice.xml"
 cp -f "$DEV_DIR/device_features.xml" "$PRODUCT/etc/device_features/meizu20Inf.xml"
@@ -162,6 +230,22 @@ cp -f "$DEV_DIR/displayconfig/display_id_4630946425541686403.xml" \
       "$VENDOR/etc/displayconfig/display_port_131.xml"
 cp -f "$DEV_DIR/biometric_overlay/Meizu20InfBiometricOverlay.apk" \
       "$VENDOR/overlay/Meizu20InfBiometricOverlay.apk"
+
+# Scope stock Meizu product identity (ro.product.manufacturer=meizu, etc.) strictly
+# inside vendor.qti.camera.provider-service_64 so ArcSoft 3SAT / SuperNight / HDR /
+# Bokeh HMAC license verification succeeds while global HyperOS Build.MANUFACTURER stays Xiaomi.
+if [ ! -f "$DEV_DIR/camera_prop_shim/libmeizu_cam_prop.so" ] || \
+   [ "$DEV_DIR/camera_prop_shim/libmeizu_cam_prop.c" -nt "$DEV_DIR/camera_prop_shim/libmeizu_cam_prop.so" ] || \
+   [ "$DEV_DIR/camera_prop_shim/libmeizu_cam_prop.map" -nt "$DEV_DIR/camera_prop_shim/libmeizu_cam_prop.so" ]; then
+  bash "$DEV_DIR/camera_prop_shim/build.sh"
+fi
+cp -f "$DEV_DIR/camera_prop_shim/libmeizu_cam_prop.so" "$VENDOR/lib64/libmeizu_cam_prop.so"
+chmod 0644 "$VENDOR/lib64/libmeizu_cam_prop.so"
+CAM_PROV_BIN="$VENDOR/bin/hw/vendor.qti.camera.provider-service_64"
+if ! readelf -d "$CAM_PROV_BIN" | grep -q '\[libmeizu_cam_prop\.so\]'; then
+  patchelf --page-size 4096 --add-needed libmeizu_cam_prop.so "$CAM_PROV_BIN"
+  chmod 0755 "$CAM_PROV_BIN"
+fi
 
 # Replace 64-bit-only haotian LyraSdkSpp with dual-ABI (arm64-v8a + armeabi-v7a) APK
 # so 32-bit com.android.phone loads continuity_sdk_app without NoClassDefFoundError
@@ -175,6 +259,222 @@ rm -rf "$SYS/app/Nfc_st" "$SYS/app/NQNfcNci"
 mkdir -p "$SYS/app/NQNfcNci"
 cp -f "$WS/work/ref/build_local_hyperos/common_files/NQNfcNci/NQNfcNci.apk" \
       "$SYS/app/NQNfcNci/NQNfcNci.apk"
+
+# Port Flyme 12.5.1 Wallet & NFC stack (MeizuPay + UPTsmService + SmartCard + MzAccount + MzPay + eID)
+# keeping HyperOS 4 Android 17 NQNfcNci JNI/NCI base and original Meizu/UnionPay APK signatures.
+FLYME_SYS="$FLYME_FS/system/system"
+FLYME_WALLET_DIR="$DEV_DIR/flyme_nfc_wallet"
+_ensure_flyme_sys_file() {
+  local rel="$1"
+  if [ ! -f "$FLYME_SYS/$rel" ]; then
+    echo "  extracting Flyme system/$rel from system.img ..."
+    mkdir -p "$FLYME_FS"
+    "$EXTRACT_EROFS" -i "$FLYME_IMG/system.img" -o "$FLYME_FS" -X "system/$rel" >/dev/null
+  fi
+  [ -f "$FLYME_SYS/$rel" ] || { echo "Missing Flyme asset: $FLYME_SYS/$rel" >&2; exit 1; }
+}
+for _rel in \
+  MzApp/MeizuPay/MeizuPay.apk \
+  app/MzAccount/MzAccount.apk \
+  app/MzPay/MzPay.apk \
+  app/SmartCard/SmartCard.apk \
+  app/UPTsmService/UPTsmService.apk \
+  app/SecureElement/SecureElement.apk \
+  etc/permissions/org.simalliance.openmobileapi.xml \
+  framework/org.simalliance.openmobileapi.jar \
+  lib64/libuptsmaddon.so \
+  lib64/libuptsmservice.so \
+  lib64/libupstatesec.so \
+  lib64/libxdjacrypto.so \
+  lib64/libsnowballNxpNfc.so \
+  lib64/libcom_meizu_mznfcpay_security.so \
+  lib64/libeidjni.so \
+  app/XjCamera/XjCamera.apk \
+  lib64/libjni_offlinepostproc.so \
+  lib64/vendor.qti.hardware.camera.postproc-V1-ndk.so \
+  lib64/vendor.qti.hardware.camera.offlinecamera-V1-ndk.so \
+  lib64/vendor.qti.hardware.camera.offlinecamera-V2-ndk.so \
+  lib64/android.hardware.camera.device-V2-ndk.so \
+  lib64/android.hardware.camera.metadata-V2-ndk.so \
+  lib64/android.hardware.camera.common-V1-ndk.so; do
+  _ensure_flyme_sys_file "$_rel"
+done
+
+mkdir -p \
+  "$SYS/priv-app/MeizuPay" \
+  "$SYS/app/MzAccount" \
+  "$SYS/app/MzPay" \
+  "$SYS/app/SmartCard" \
+  "$SYS/app/UPTsmService" \
+  "$SYS/app/XjCamera" \
+  "$SYS/etc/permissions" \
+  "$SYS/framework" \
+  "$SYS/lib64"
+
+cp -f "$FLYME_SYS/MzApp/MeizuPay/MeizuPay.apk" "$SYS/priv-app/MeizuPay/MeizuPay.apk"
+cp -f "$FLYME_SYS/app/MzAccount/MzAccount.apk" "$SYS/app/MzAccount/MzAccount.apk"
+cp -f "$FLYME_SYS/app/MzPay/MzPay.apk" "$SYS/app/MzPay/MzPay.apk"
+cp -f "$FLYME_SYS/app/SmartCard/SmartCard.apk" "$SYS/app/SmartCard/SmartCard.apk"
+cp -f "$FLYME_SYS/app/UPTsmService/UPTsmService.apk" "$SYS/app/UPTsmService/UPTsmService.apk"
+cp -f "$FLYME_SYS/app/XjCamera/XjCamera.apk" "$SYS/app/XjCamera/XjCamera.apk"
+chmod 0755 "$SYS/priv-app/MeizuPay" "$SYS/app/MzAccount" "$SYS/app/MzPay" "$SYS/app/SmartCard" "$SYS/app/UPTsmService" "$SYS/app/XjCamera"
+chmod 0644 \
+  "$SYS/priv-app/MeizuPay/MeizuPay.apk" \
+  "$SYS/app/MzAccount/MzAccount.apk" \
+  "$SYS/app/MzPay/MzPay.apk" \
+  "$SYS/app/SmartCard/SmartCard.apk" \
+  "$SYS/app/UPTsmService/UPTsmService.apk" \
+  "$SYS/app/XjCamera/XjCamera.apk"
+
+# Extract arm64-v8a native libs beside each Flyme system APK (preserving original APK signatures;
+# MeizuPay & UPTsmService ship DEFLATE-compressed .so entries that Android cannot dlopen in-APK,
+# and XjCamera's 11 ArcSoft libs need libmeizu_cam_prop.so interposed ahead of libc.so).
+python3 - \
+  "$SYS/priv-app/MeizuPay/MeizuPay.apk" \
+  "$SYS/app/UPTsmService/UPTsmService.apk" \
+  "$SYS/app/MzAccount/MzAccount.apk" \
+  "$SYS/app/MzPay/MzPay.apk" \
+  "$SYS/app/SmartCard/SmartCard.apk" \
+  "$SYS/app/XjCamera/XjCamera.apk" <<'PYEOF'
+import os, sys, zipfile
+for apk in sys.argv[1:]:
+    app_dir = os.path.dirname(apk)
+    lib_dir = os.path.join(app_dir, "lib", "arm64")
+    count = 0
+    with zipfile.ZipFile(apk, "r") as z:
+        for info in z.infolist():
+            if info.filename.startswith("lib/arm64-v8a/") and info.filename.endswith(".so"):
+                os.makedirs(lib_dir, exist_ok=True)
+                out_so = os.path.join(lib_dir, os.path.basename(info.filename))
+                with open(out_so, "wb") as f:
+                    f.write(z.read(info.filename))
+                os.chmod(out_so, 0o644)
+                count += 1
+    if count:
+        os.chmod(os.path.join(app_dir, "lib"), 0o755)
+        os.chmod(lib_dir, 0o755)
+        print(f"Extracted {count} arm64 libs -> {lib_dir}")
+PYEOF
+
+# Scope Meizu product identity inside Flyme XjCamera's ArcSoft native libs (libArcFilter,
+# libamipengine, libarcsoft_*) via libmeizu_cam_prop.so without modifying XjCamera.apk's signature
+# or altering global HyperOS ro.product.manufacturer=Xiaomi.
+XJ_LIB_DIR="$SYS/app/XjCamera/lib/arm64"
+cp -f "$DEV_DIR/camera_prop_shim/libmeizu_cam_prop.so" "$XJ_LIB_DIR/libmeizu_cam_prop.so"
+chmod 0644 "$XJ_LIB_DIR/libmeizu_cam_prop.so"
+for _arc_so in \
+  libArcFilter.so \
+  libamipengine.so \
+  libarcsoft_aiscene.so \
+  libarcsoft_aiscenedetection.so \
+  libarcsoft_back_panorama.so \
+  libarcsoft_bokeh.so \
+  libarcsoft_filter.so \
+  libarcsoft_panorama.so \
+  libarcsoft_pic_trace.so \
+  libarcsoft_scbokeh_image.so \
+  libarcsoft_scbokeh_video.so; do
+  if [ -f "$XJ_LIB_DIR/$_arc_so" ] && ! readelf -d "$XJ_LIB_DIR/$_arc_so" | grep -q '\[libmeizu_cam_prop\.so\]'; then
+    patchelf --page-size 4096 --add-needed libmeizu_cam_prop.so "$XJ_LIB_DIR/$_arc_so"
+    chmod 0644 "$XJ_LIB_DIR/$_arc_so"
+  fi
+done
+
+cp -f "$FLYME_WALLET_DIR/com.meizu.mznfcpay.xml" "$SYS/etc/permissions/com.meizu.mznfcpay.xml"
+cp -f "$FLYME_WALLET_DIR/com.meizu.brand.compat.xml" "$SYS/etc/permissions/com.meizu.brand.compat.xml"
+cp -f "$FLYME_SYS/etc/permissions/org.simalliance.openmobileapi.xml" "$SYS/etc/permissions/org.simalliance.openmobileapi.xml"
+cp -f "$FLYME_SYS/framework/org.simalliance.openmobileapi.jar" "$SYS/framework/org.simalliance.openmobileapi.jar"
+cp -f "$FLYME_FS/system_ext/framework/com.nxp.nfc.nq.jar" "$SYSEXT/framework/com.nxp.nfc.nq.jar"
+chmod 0644 \
+  "$SYS/etc/permissions/com.meizu.mznfcpay.xml" \
+  "$SYS/etc/permissions/com.meizu.brand.compat.xml" \
+  "$SYS/etc/permissions/org.simalliance.openmobileapi.xml" \
+  "$SYS/framework/org.simalliance.openmobileapi.jar" \
+  "$SYSEXT/framework/com.nxp.nfc.nq.jar"
+
+for _so in \
+  libuptsmaddon.so \
+  libuptsmservice.so \
+  libupstatesec.so \
+  libxdjacrypto.so \
+  libsnowballNxpNfc.so \
+  libcom_meizu_mznfcpay_security.so \
+  libeidjni.so \
+  libjni_offlinepostproc.so \
+  vendor.qti.hardware.camera.postproc-V1-ndk.so \
+  vendor.qti.hardware.camera.offlinecamera-V1-ndk.so \
+  vendor.qti.hardware.camera.offlinecamera-V2-ndk.so; do
+  cp -f "$FLYME_SYS/lib64/$_so" "$SYS/lib64/$_so"
+  chmod 0644 "$SYS/lib64/$_so"
+done
+for _opt_so in \
+  android.hardware.camera.device-V2-ndk.so \
+  android.hardware.camera.metadata-V2-ndk.so \
+  android.hardware.camera.common-V1-ndk.so; do
+  if [ ! -f "$SYS/lib64/$_opt_so" ]; then
+    cp -f "$FLYME_SYS/lib64/$_opt_so" "$SYS/lib64/$_opt_so"
+    chmod 0644 "$SYS/lib64/$_opt_so"
+  fi
+done
+
+# Grant original-signed Flyme XjCamera (com.flyme.bxcamera) platform_app SELinux domain
+# via system_ext_mac_permissions.xml + system_ext_seapp_contexts so OfflinePostProc can
+# bind vendor.qti.hardware.camera.postproc.IPostProcService (hal_campostproc_client).
+python3 - \
+  "$SYS/app/XjCamera/XjCamera.apk" \
+  "$SYSEXT/etc/selinux/system_ext_mac_permissions.xml" \
+  "$SYSEXT/etc/selinux/system_ext_seapp_contexts" <<'PYEOF'
+import base64, re, subprocess, sys
+apk_path, mac_path, seapp_path = sys.argv[1:]
+pem_out = subprocess.check_output(["keytool", "-printcert", "-jarfile", apk_path, "-rfc"], text=True)
+blocks = re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", pem_out, re.S)
+assert blocks, f"No signing certificate found in {apk_path}"
+cert_hex = base64.b64decode("".join(blocks[0].split())).hex()
+
+with open(mac_path, "r", encoding="utf-8") as f:
+    mac_txt = f.read()
+entry = f'<signer signature="{cert_hex}"><package name="com.flyme.bxcamera"><seinfo value="meizu_camera"/></package></signer>'
+if entry not in mac_txt:
+    assert "</policy>" in mac_txt, f"Unexpected format in {mac_path}"
+    mac_txt = mac_txt.replace("</policy>", entry + "</policy>", 1)
+    with open(mac_path, "w", encoding="utf-8") as f:
+        f.write(mac_txt)
+
+seapp_line = "user=_app seinfo=meizu_camera name=com.flyme.bxcamera domain=platform_app type=app_data_file levelFrom=user"
+with open(seapp_path, "r", encoding="utf-8") as f:
+    seapp_txt = f.read()
+if seapp_line not in seapp_txt:
+    with open(seapp_path, "a", encoding="utf-8") as f:
+        if not seapp_txt.endswith("\n"):
+            f.write("\n")
+        f.write(seapp_line + "\n")
+print(f"Configured SELinux seinfo=meizu_camera -> platform_app for com.flyme.bxcamera (cert={cert_hex[:16]}...).")
+PYEOF
+
+# Exempt original-signed Flyme XjCamera (com.flyme.bxcamera) from Android hidden-API
+# blacklisting (on stock Flyme it was platform-signed and exempted implicitly). Without
+# this entry, ART blocks CaptureResult.getNativeCopy() (max-target-o) and stalls still
+# capture saving + triggers a switch-camera timeout crash.
+python3 - "$SYS/etc/sysconfig/hiddenapi-package-whitelist.xml" <<'PYEOF'
+import sys
+path = sys.argv[1]
+entry = '  <hidden-api-whitelisted-app package="com.flyme.bxcamera" />\n'
+with open(path, "r", encoding="utf-8") as f:
+    txt = f.read()
+if 'package="com.flyme.bxcamera"' not in txt:
+    assert "</config>" in txt, f"Unexpected format in {path}"
+    txt = txt.replace("</config>", entry + "</config>", 1)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(txt)
+    print(f"Added com.flyme.bxcamera to {path}")
+PYEOF
+
+# Patch services.jar (+ build meizu-brand-compat.jar), SecureElement.apk, and NQNfcNci.apk
+python3 "$FLYME_WALLET_DIR/patch_services_jar.py" "$SYS"
+python3 "$FLYME_WALLET_DIR/patch_secure_element.py" \
+  "$FLYME_SYS/app/SecureElement/SecureElement.apk" \
+  "$SYS/app/SecureElement"
+python3 "$FLYME_WALLET_DIR/patch_nqnfcnci.py" "$SYS/app/NQNfcNci"
 
 # Remove unused vui_dmgr_client (no qsap_voiceui daemon on m2392; libar-pal dlopens it
 # optionally and stops the 2s /dev/socket/vuidmgr reconnect error loop when absent)
@@ -221,11 +521,46 @@ fi
 cp -f "$DEV_DIR/vibrator_bridge/vendor.qti.hardware.vibrator.service" \
       "$VENDOR/bin/hw/vendor.qti.hardware.vibrator.service"
 chmod 0755 "$VENDOR/bin/hw/vendor.qti.hardware.vibrator.service"
+mkdir -p "$VENDOR/etc/aac"
+cp -f "$DEV_DIR/vibrator_bridge/192_HapticsVideo_24k.bin" \
+      "$VENDOR/etc/aac/192_HapticsVideo_24k.bin"
+chmod 0644 "$VENDOR/etc/aac/192_HapticsVideo_24k.bin"
 
 cat > "$VENDOR/etc/init/vendor.qti.hardware.vibrator.service.rc" <<'RCEOF'
 on late-fs
     chmod 0666 /dev/aac_richtap_dev
     chown system system /dev/aac_richtap_dev
+    # Ensure 2-element (<effectId>,<strength>) sys.haptic.* map is active before zygote/system_server
+    setprop sys.haptic.tap.normal 0,2
+    setprop sys.haptic.tap.light 2,2
+    setprop sys.haptic.down 10,2
+    setprop sys.haptic.down.normal 2
+    setprop sys.haptic.down.strong 5
+    setprop sys.haptic.down.weak 0
+    setprop sys.haptic.up 11,2
+    setprop sys.haptic.long.press 5,1
+    setprop sys.haptic.flick 12,2
+    setprop sys.haptic.flick.light 13,2
+    setprop sys.haptic.switch 14,2
+    setprop sys.haptic.mesh.heavy 15,2
+    setprop sys.haptic.mesh.normal 16,2
+    setprop sys.haptic.mesh.light 17,1
+    setprop sys.haptic.popup.normal 3,2
+    setprop sys.haptic.popup.light 4,1
+    setprop sys.haptic.pickup 18,2
+    setprop sys.haptic.scroll.edge 19,0
+    setprop sys.haptic.trigger.drawer 20,0
+    setprop sys.haptic.hold 22,0
+    setprop sys.haptic.boundary_spatial 19,2
+    setprop sys.haptic.boundary_time 20,2
+    setprop sys.haptic.button_large 24,2
+    setprop sys.haptic.button_middle 25,2
+    setprop sys.haptic.button_small 26,2
+    setprop sys.haptic.gear_light 27,2
+    setprop sys.haptic.gear_heavy 28,2
+    setprop sys.haptic.keyboard 7,2
+    setprop sys.haptic.alert 1,2
+    setprop sys.haptic.zaxis_switch 14,2
 
 on boot
     chmod 0666 /dev/aac_richtap_dev
@@ -322,6 +657,22 @@ if ! grep -q 'vendor\\\.meizu\\\.fod_bridge' "$VENDOR/etc/selinux/vendor_file_co
   printf '/(vendor|system/vendor)/bin/hw/vendor\\.meizu\\.fod_bridge      u:object_r:hal_fingerprint_default_exec:s0\n' >> "$VENDOR/etc/selinux/vendor_file_contexts"
 fi
 
+# Install Meizu 20 Inf (QSH/SLPI sensors.ssc.so) <-> HyperOS 4 MultiHAL 2.1 Virtual Sensor Wrapper
+# Synthesizes xiaomi.sensor.nonui (0x1fa2653 wake/non-wake), xiaomi.sensor.aod (0x1fa2655 wake),
+# and xiaomi.sensor.putup (0x1fa2656 wake) for AOD proximity/dark screen-off & pocket anti-mistouch.
+if [ ! -f "$DEV_DIR/sensor_bridge/sensors.m2392_xiaomi.so" ] || \
+   [ "$DEV_DIR/sensor_bridge/sensors_m2392_xiaomi.cpp" -nt "$DEV_DIR/sensor_bridge/sensors.m2392_xiaomi.so" ]; then
+  bash "$DEV_DIR/sensor_bridge/build.sh"
+fi
+cp -f "$DEV_DIR/sensor_bridge/sensors.m2392_xiaomi.so" \
+      "$VENDOR/lib64/hw/sensors.m2392_xiaomi.so"
+chmod 0644 "$VENDOR/lib64/hw/sensors.m2392_xiaomi.so"
+cat > "$VENDOR/etc/sensors/hals.conf" <<'HALEOF'
+sensors.m2392_xiaomi.so
+sensors.dynamic_sensor_hal.so
+HALEOF
+chmod 0644 "$VENDOR/etc/sensors/hals.conf"
+
 # Install Meizu 20 Inf (qcom_battmgr) <-> HyperOS 4 IMiCharge V2 AIDL Bridge HAL
 if [ ! -x "$DEV_DIR/micharge_bridge/vendor.xiaomi.hardware.micharge-service" ] || \
    [ "$DEV_DIR/micharge_bridge/vendor_meizu_micharge_bridge.cpp" -nt "$DEV_DIR/micharge_bridge/vendor.xiaomi.hardware.micharge-service" ]; then
@@ -393,6 +744,9 @@ fi
 if ! grep -q '^mi_nfc[[:space:]]' "$SYSEXT/etc/selinux/system_ext_service_contexts"; then
   printf '\nmi_nfc                                         u:object_r:nfc_service:s0\n' >> "$SYSEXT/etc/selinux/system_ext_service_contexts"
 fi
+if ! grep -q '^device_states[[:space:]]' "$SYSEXT/etc/selinux/system_ext_service_contexts"; then
+  printf 'device_states                                  u:object_r:device_state_service:s0\n' >> "$SYSEXT/etc/selinux/system_ext_service_contexts"
+fi
 
 # Enable WLAN self-recovery BEFORE the END marker in WCNSS_qcom_cfg.ini so QMI timeout
 # triggers SSR instead of QDF_DEBUG_PANIC kernel panic
@@ -457,6 +811,7 @@ rules = [
     '(allow system_app_33_0 vendor_sysfs_kgsl_gpuclk (file (read getattr open)))',
     '(allow nfc_33_0 hal_nfc_service_33_0 (service_manager (find)))',
     '(allow nfc_33_0 vendor_turbosched_prop (file (read getattr map open)))',
+    '(allow nfc_33_0 vendor_nfc_nq_prop (file (read getattr map open)))',
     '(type vendor_hal_qspmhal_service)',
     '(roletype object_r vendor_hal_qspmhal_service)',
     '(typeattributeset service_manager_type (vendor_hal_qspmhal_service))',
@@ -538,6 +893,16 @@ rules = [
     '(allow hal_health_default platform_app_33_0 (binder (call transfer)))',
     '(allow hal_health_default system_app_33_0 (binder (call transfer)))',
     '(allow hal_health_default priv_app_33_0 (binder (call transfer)))',
+    # HyperOS 4 Settings haptic page (com.android.settings, system_app) talks to
+    # IVibrator/default directly (vendor.hardware.vibratorfeature.Vibrator.setAmplitude);
+    # stock Xiaomi vendor carries the same grant. Without it the call fails with
+    # DeadObjectException ("Transaction failed on small parcel").
+    '(allow system_app_33_0 hal_vibrator_default (binder (call transfer)))',
+    # Allow HyperOS 4 Taiyi AI service (com.xiaomi.aiservice, priv_app_36) and platform_app
+    # to obtain /dev/adsprpc-smd FDs via vendor_dspservice (vendor.qti.hardware.dsp@1.0)
+    # for SM8550 Hexagon V73 QNN HTP inference (depth wallpaper segmentation, OCR, etc.)
+    '(typeattributeset vendor_hal_dspmanager_client (priv_app_33_0 platform_app_33_0))',
+    '(typeattributeset mlstrustedsubject (vendor_dspservice))',
 ]
 with open(cil_path, "r", encoding="utf-8") as f:
     existing = f.read()
@@ -861,6 +1226,7 @@ PYEOF
 # Comment out SM8750-specific tango / vkpipelinecache / cust_erofs / ST-NFC / SmartCache / MGLRU / QSPM props
 sed -i -E 's/^(tango\.(enabled|debug|pretrans[^=]*)=)/# \1/' "$SYS_BP"
 sed -i -E 's/^(ro\.nfc\.st\.oldFW=)/# \1/' "$SYS_BP" "$PROD_BP"
+sed -i -E 's/^(ro\.vendor\.nfc\.reader_only=)/# \1/' "$SYS_BP" "$PROD_BP"
 sed -i -E 's/^(persist\.sys\.powmillet\.enable=)/# \1/' "$PROD_BP"
 sed -i -E 's/^(persist\.sys\.enhance_vkpipelinecache\.enable=)/# \1/' "$PROD_BP"
 sed -i -E 's/^(ro\.miui\.(cust_erofs|preinstall_to_data|product_to_cust|cust_img_path)=)/# \1/' "$PROD_BP"
@@ -879,19 +1245,29 @@ sed -i '/^import[[:space:]]/d' "$ODM_BP"
 
 VENDOR_PC="$VENDOR/etc/selinux/vendor_property_contexts"
 { printf '\n'; cat "$FIXES/vendor.property_contexts"; } >> "$VENDOR_PC"
-python3 - "$VENDOR_PC" <<'PYEOF'
+PROD_PC="$PRODUCT/etc/selinux/product_property_contexts"
+cat >> "$PROD_PC" <<'PCEOF'
+
+# Flyme Wallet / UnionPay CUPTSM / SmartCard readable properties (exported_default_prop)
+ro.product.cuptsm             u:object_r:exported_default_prop:s0
+ro.product.flyme.             u:object_r:exported_default_prop:s0
+ro.meizu.                     u:object_r:exported_default_prop:s0
+ro.build.flyme.               u:object_r:exported_default_prop:s0
+ro.flyme.                     u:object_r:exported_default_prop:s0
+PCEOF
+python3 - "$VENDOR_PC" "$PROD_PC" <<'PYEOF'
 import collections, sys
-pc_path = sys.argv[1]
-keys = []
-with open(pc_path, "r", encoding="utf-8") as f:
-    for line in f:
-        s = line.strip()
-        if not s or s.startswith("#"):
-            continue
-        keys.append(s.split()[0])
-dups = [k for k, c in collections.Counter(keys).items() if c > 1]
-assert not dups, f"Duplicate property_contexts keys: {dups}"
-print(f"Verified vendor_property_contexts ({len(keys)} entries, 0 duplicates).")
+for pc_path in sys.argv[1:]:
+    keys = []
+    with open(pc_path, "r", encoding="utf-8") as f:
+        for line in f:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            keys.append(s.split()[0])
+    dups = [k for k, c in collections.Counter(keys).items() if c > 1]
+    assert not dups, f"Duplicate property_contexts keys in {pc_path}: {dups}"
+    print(f"Verified {pc_path} ({len(keys)} entries, 0 duplicates).")
 PYEOF
 
 echo "=== [5/8] Syncing SELinux configs & packing 5 EROFS partitions ==="
@@ -913,7 +1289,10 @@ python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/vintf/manifest/vendor.meizu.f
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "bin/hw/vendor.xiaomi.hardware.micharge-service" hal_health_default_exec 0755
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/init/vendor.xiaomi.hardware.micharge-service.rc" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/vintf/manifest/vendor.xiaomi.hardware.micharge.xml" vendor_configs_file 0644
-
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/libmeizu_cam_prop.so" vendor_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/hw/sensors.m2392_xiaomi.so" vendor_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/sensors/hals.conf" vendor_configs_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/aac/192_HapticsVideo_24k.bin" vendor_configs_file 0644
 
 for part in system system_ext product vendor odm; do
   img="$OUT_PARTS/${part}.img"

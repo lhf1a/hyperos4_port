@@ -35,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -123,6 +124,33 @@ enum VibratorCaps {
 static const int32_t HE_TYPE_CONTINUOUS = 0x1000;
 static const int32_t HE_TYPE_TRANSIENT = 0x1001;
 static const int32_t HE1_EVENT_INTS = 17; // 5 header ints + 12 curve ints (4 pts * 3)
+
+// Direct /dev/aac_richtap_dev 24kHz PCM streaming (matches qcom-hv-haptics.c)
+#define RICHTAP_IOCTL_GROUP       0x52
+#define RICHTAP_SETTING_GAIN      _IO(RICHTAP_IOCTL_GROUP, 0x05)
+#define RICHTAP_STREAM_MODE       _IO(RICHTAP_IOCTL_GROUP, 0x0A)
+#define RICHTAP_STOP_MODE         _IO(RICHTAP_IOCTL_GROUP, 0x12)
+#define RICHTAP_MMAP_BUF_SIZE     1000
+#define RICHTAP_MMAP_BUF_SUM      16
+#define RICHTAP_MMAP_TOTAL_BYTES  (4096U << 2) // PAGE_SIZE << RICHTAP_MMAP_PAGE_ORDER
+#define MMAP_BUF_DATA_VALID       0x55
+#define MMAP_BUF_DATA_FINISHED    0xAA
+#define MMAP_BUF_DATA_INVALID     0xFF
+
+#pragma pack(4)
+struct RichtapMmapSlot {
+    uint8_t status;
+    uint8_t bit;
+    int16_t length;
+    uint32_t reserve;
+    uint64_t kernel_next;
+    uint64_t user_next;
+    uint8_t data[RICHTAP_MMAP_BUF_SIZE];
+};
+#pragma pack()
+static_assert(sizeof(RichtapMmapSlot) == 1024, "RichtapMmapSlot must match kernel 1024-byte layout");
+
+static const char *kDemoRtp24kPath = "/vendor/etc/aac/192_HapticsVideo_24k.bin";
 
 // ============================================================================
 // Utility helpers
@@ -334,6 +362,31 @@ struct HapticBackend {
 
     int32_t currentUsage;
     uint8_t lastHwGain;
+
+    // Whether the most recent IVibrator::on() was a short UI/IME tick (user
+    // haptic intensity applies) or a long ringtone/notification/alarm pulse.
+    bool lastOnIsUserHaptic;
+
+    // Diagnostics (exposed via `dumpsys android.hardware.vibrator.IVibrator/default`)
+    int32_t lastEffectId;
+    float lastTempIntensity;
+    uint32_t performCount;
+    uint32_t onCount;
+    uint32_t extPlayCount;
+    uint32_t rtpPlayCount;
+
+    // Direct 24kHz PCM RTP streamer for Settings demo video (effect 192).
+    // The worker thread never acquires gBackend.lock, so stop/join under lock
+    // is deadlock-free.
+    int rtpFd;
+    RichtapMmapSlot *rtpRing;
+    pthread_t rtpThread;
+    bool rtpThreadValid;
+    volatile int rtpActive;
+    volatile int rtpStopReq;
+    volatile int rtpLiveGain; // 0 (muted) or 8..122 (kernel RICHTAP_SETTING_GAIN 0..128)
+    uint8_t *rtpData;
+    size_t rtpDataLen;
 };
 
 static HapticBackend gBackend;
@@ -475,10 +528,23 @@ static void backendInit(void) {
     pthread_mutex_init(&gBackend.lock, nullptr);
     gBackend.ffFd = -1;
     gBackend.ffEffectId = -1;
+    gBackend.rtpFd = -1;
+    gBackend.rtpRing = nullptr;
+    gBackend.rtpThreadValid = false;
+    gBackend.rtpActive = 0;
+    gBackend.rtpStopReq = 0;
+    gBackend.rtpLiveGain = 0;
+    gBackend.rtpData = nullptr;
+    gBackend.rtpDataLen = 0;
     gBackend.resonantFreqHz = 179.0f;
     gBackend.qFactor = 12.0f;
-    gBackend.globalIntensity = 0.75f;
-    gBackend.externalAmplitude = 0.75f;
+    // Matches HyperOS default haptic_feedback_infinite_intensity=1.0 so a HAL
+    // restart (system_server only pushes the slider at boot/on change) keeps
+    // the same strength as the Settings slider default.
+    gBackend.globalIntensity = 1.0f;
+    gBackend.externalAmplitude = 1.0f;
+    gBackend.lastEffectId = -1;
+    gBackend.lastTempIntensity = -1.0f;
     gBackend.bclScale = 1.0f;
     gBackend.weakenScale = 1.0f;
     gBackend.disabled = false;
@@ -498,22 +564,31 @@ static void backendInit(void) {
 // Computes effective hardware amplitude (0..255) for PM8550B 8.6V LRA.
 // Using perceptual gamma (1.25) keeps low/mid settings crisp and gentle while
 // reserving full 8.6V headroom for heavy alerts/ringtones.
-static uint8_t computeHwGainLocked(float effectScale, bool isContinuousLong, bool *shouldSkip) {
+// applyUserIntensity: true for haptic feedback (prebaked effects, compositions,
+// DynamicEffect, short UI/IME ticks) which follow the HyperOS "touch haptic
+// intensity" slider and per-vibration suitIntensity (IME slider). False for long
+// ringtone/notification/alarm pulses, which are already scaled by the framework
+// through IVibrator::setAmplitude and must not be muted by the haptic slider.
+static uint8_t computeHwGainLocked(float effectScale, bool isContinuousLong,
+                                   bool applyUserIntensity, bool *shouldSkip) {
     *shouldSkip = false;
-    if (gBackend.disabled) {
-        *shouldSkip = true;
-        return 0;
-    }
 
     int64_t now = nowMonotonicNs();
-    float baseIntensity = gBackend.globalIntensity;
+    float baseIntensity = 1.0f;
 
-    // Apply transient intensity override if recent (< 250ms)
-    if (gBackend.hasTempIntensity) {
-        if ((now - gBackend.tempIntensityTsNs) < 250000000LL) {
-            baseIntensity = gBackend.tempIntensity;
+    if (applyUserIntensity) {
+        if (gBackend.disabled) {
+            *shouldSkip = true;
+            return 0;
         }
-        gBackend.hasTempIntensity = false;
+        baseIntensity = gBackend.globalIntensity;
+        // Apply per-vibration suitIntensity (setAmplitudeExt flag=1) if recent (< 250ms)
+        if (gBackend.hasTempIntensity) {
+            if ((now - gBackend.tempIntensityTsNs) < 250000000LL) {
+                baseIntensity = gBackend.tempIntensity;
+            }
+            gBackend.hasTempIntensity = false;
+        }
     }
 
     if (baseIntensity <= 0.005f || effectScale <= 0.005f) {
@@ -548,7 +623,207 @@ static void applyHwGainLocked(uint8_t hwGain) {
     }
 }
 
+static int computeRtpGainFromLevel(float level) {
+    if (isnan(level) || level <= 0.005f) return 0;
+    float norm = clampf(level, 0.0f, 1.5f);
+    float shaped = powf(clampf(norm, 0.0f, 1.0f), 1.25f);
+    if (norm > 1.0f) {
+        shaped = clampf(1.0f + (norm - 1.0f) * 0.15f, 1.0f, 1.08f);
+    }
+    float scaled = shaped * gBackend.bclScale * gBackend.weakenScale;
+    // Map (0, 1.0] -> kernel RICHTAP_SETTING_GAIN 8..122 (out of 128 -> ~540mV..8.2V)
+    return clampi((int32_t)lroundf(8.0f + clampf(scaled, 0.0f, 1.08f) * 114.0f), 8, 124);
+}
+
+static bool rtpEnsureDeviceLocked(void) {
+    if (gBackend.rtpFd >= 0 && gBackend.rtpRing) return true;
+    int fd = open("/dev/aac_richtap_dev", O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        ALOGW("RTP open /dev/aac_richtap_dev failed: %s", strerror(errno));
+        return false;
+    }
+    void *map = mmap(nullptr, RICHTAP_MMAP_TOTAL_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (map == MAP_FAILED) {
+        ALOGW("RTP mmap /dev/aac_richtap_dev failed: %s", strerror(errno));
+        close(fd);
+        return false;
+    }
+    gBackend.rtpFd = fd;
+    gBackend.rtpRing = (RichtapMmapSlot *)map;
+    return true;
+}
+
+static bool rtpLoadDemoFileLocked(void) {
+    if (gBackend.rtpData && gBackend.rtpDataLen > 0) return true;
+    int fd = open(kDemoRtp24kPath, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        ALOGW("RTP demo file %s not found: %s", kDemoRtp24kPath, strerror(errno));
+        return false;
+    }
+    struct stat st = {};
+    if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > 2 * 1024 * 1024) {
+        close(fd);
+        return false;
+    }
+    size_t sz = (size_t)st.st_size;
+    uint8_t *buf = (uint8_t *)malloc(sz);
+    if (!buf) {
+        close(fd);
+        return false;
+    }
+    size_t got = 0;
+    while (got < sz) {
+        ssize_t r = read(fd, buf + got, sz - got);
+        if (r <= 0) {
+            if (r < 0 && errno == EINTR) continue;
+            break;
+        }
+        got += (size_t)r;
+    }
+    close(fd);
+    if (got != sz) {
+        free(buf);
+        return false;
+    }
+    gBackend.rtpData = buf;
+    gBackend.rtpDataLen = sz;
+    ALOGI("Loaded 24kHz demo RTP waveform %s (%zu bytes, %zu ms)",
+          kDemoRtp24kPath, sz, (sz * 1000U) / 24000U);
+    return true;
+}
+
+static void rtpApplyLiveGainLocked(int gain) {
+    __atomic_store_n(&gBackend.rtpLiveGain, gain, __ATOMIC_RELEASE);
+    if (gBackend.rtpFd >= 0 && __atomic_load_n(&gBackend.rtpActive, __ATOMIC_ACQUIRE)) {
+        // Use gain=1 (~67 mV) instead of 0 when muted so kernel's
+        // `play.vmax_mv ? play.vmax_mv : config.vmax_mv` never falls back to 8.6V.
+        unsigned long hwArg = (unsigned long)(gain > 0 ? clampi(gain, 1, 128) : 1);
+        (void)ioctl(gBackend.rtpFd, RICHTAP_SETTING_GAIN, hwArg);
+        gBackend.lastHwGain = (uint8_t)clampi(gain * 2, 0, 255);
+    }
+}
+
+static void *rtpStreamThreadMain(void *arg) {
+    (void)arg;
+    const uint8_t *data = gBackend.rtpData;
+    const size_t total = gBackend.rtpDataLen;
+    RichtapMmapSlot *ring = gBackend.rtpRing;
+    int fd = gBackend.rtpFd;
+
+    int initGain = __atomic_load_n(&gBackend.rtpLiveGain, __ATOMIC_ACQUIRE);
+    unsigned long hwArg = (unsigned long)(initGain > 0 ? clampi(initGain, 1, 128) : 1);
+    (void)ioctl(fd, RICHTAP_SETTING_GAIN, hwArg);
+
+    if (ioctl(fd, RICHTAP_STREAM_MODE, 0) < 0) {
+        ALOGW("RTP RICHTAP_STREAM_MODE failed: %s", strerror(errno));
+        __atomic_store_n(&gBackend.rtpActive, 0, __ATOMIC_RELEASE);
+        return nullptr;
+    }
+
+    size_t offset = 0;
+    int slotIdx = 0;
+    while (offset < total && !__atomic_load_n(&gBackend.rtpStopReq, __ATOMIC_ACQUIRE)) {
+        RichtapMmapSlot *slot = &ring[slotIdx];
+        int waitCount = 0;
+        while (__atomic_load_n(&slot->status, __ATOMIC_ACQUIRE) == MMAP_BUF_DATA_VALID) {
+            if (__atomic_load_n(&gBackend.rtpStopReq, __ATOMIC_ACQUIRE)) break;
+            usleep(4000);
+            if (++waitCount > 250) break; // 1s safety bailout if FIFO stalled
+        }
+        if (__atomic_load_n(&gBackend.rtpStopReq, __ATOMIC_ACQUIRE) || waitCount > 250) {
+            break;
+        }
+
+        size_t rem = total - offset;
+        int16_t chunk = (int16_t)(rem > RICHTAP_MMAP_BUF_SIZE ? RICHTAP_MMAP_BUF_SIZE : rem);
+        if (__atomic_load_n(&gBackend.rtpLiveGain, __ATOMIC_ACQUIRE) <= 0) {
+            memset(slot->data, 0, (size_t)chunk);
+        } else {
+            memcpy(slot->data, data + offset, (size_t)chunk);
+        }
+        slot->length = chunk;
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        __atomic_store_n(&slot->status, MMAP_BUF_DATA_VALID, __ATOMIC_RELEASE);
+
+        offset += (size_t)chunk;
+        slotIdx = (slotIdx + 1) % RICHTAP_MMAP_BUF_SUM;
+    }
+
+    if (!__atomic_load_n(&gBackend.rtpStopReq, __ATOMIC_ACQUIRE)) {
+        // Mark EOF on next slot so kernel drains the remaining FIFO cleanly
+        RichtapMmapSlot *eofSlot = &ring[slotIdx];
+        int waitCount = 0;
+        while (__atomic_load_n(&eofSlot->status, __ATOMIC_ACQUIRE) == MMAP_BUF_DATA_VALID &&
+               !__atomic_load_n(&gBackend.rtpStopReq, __ATOMIC_ACQUIRE) &&
+               ++waitCount <= 250) {
+            usleep(4000);
+        }
+        if (!__atomic_load_n(&gBackend.rtpStopReq, __ATOMIC_ACQUIRE)) {
+            eofSlot->length = 0;
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+            __atomic_store_n(&eofSlot->status, MMAP_BUF_DATA_FINISHED, __ATOMIC_RELEASE);
+            // Wait up to 750ms for ring + hardware FIFO to drain unless cancelled
+            for (int i = 0; i < 150 && !__atomic_load_n(&gBackend.rtpStopReq, __ATOMIC_ACQUIRE); i++) {
+                usleep(5000);
+            }
+        }
+    }
+
+    if (__atomic_load_n(&gBackend.rtpStopReq, __ATOMIC_ACQUIRE)) {
+        (void)ioctl(fd, RICHTAP_STOP_MODE, 0);
+    }
+
+    __atomic_store_n(&gBackend.rtpActive, 0, __ATOMIC_RELEASE);
+    return nullptr;
+}
+
+static void rtpStreamStopLocked(void) {
+    if (!gBackend.rtpThreadValid) return;
+    __atomic_store_n(&gBackend.rtpStopReq, 1, __ATOMIC_RELEASE);
+    if (gBackend.rtpFd >= 0) {
+        (void)ioctl(gBackend.rtpFd, RICHTAP_STOP_MODE, 0);
+    }
+    pthread_join(gBackend.rtpThread, nullptr);
+    gBackend.rtpThreadValid = false;
+    __atomic_store_n(&gBackend.rtpActive, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&gBackend.rtpStopReq, 0, __ATOMIC_RELEASE);
+    // Force next libaacvibrator playback to re-apply its hardware gain
+    gBackend.lastHwGain = 0;
+}
+
+static int32_t rtpStreamStartDemoLocked(void) {
+    if (!rtpLoadDemoFileLocked() || !rtpEnsureDeviceLocked()) {
+        return -1;
+    }
+    // Ensure neither our previous stream nor libaacvibrator holds /dev/aac_richtap_dev
+    rtpStreamStopLocked();
+    if (gBackend.aacReady) {
+        if (gBackend.looperStopHe) gBackend.looperStopHe();
+        if (gBackend.stop) {
+            int32_t stoppedId = 0;
+            gBackend.stop(&stoppedId);
+        }
+    }
+    ffStopLocked();
+
+    int gain = gBackend.disabled ? 0 : computeRtpGainFromLevel(gBackend.globalIntensity);
+    __atomic_store_n(&gBackend.rtpLiveGain, gain, __ATOMIC_RELEASE);
+    __atomic_store_n(&gBackend.rtpStopReq, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&gBackend.rtpActive, 1, __ATOMIC_RELEASE);
+    gBackend.lastHwGain = (uint8_t)clampi(gain * 2, 0, 255);
+
+    if (pthread_create(&gBackend.rtpThread, nullptr, rtpStreamThreadMain, nullptr) != 0) {
+        __atomic_store_n(&gBackend.rtpActive, 0, __ATOMIC_RELEASE);
+        ALOGE("RTP pthread_create failed");
+        return -1;
+    }
+    gBackend.rtpThreadValid = true;
+    gBackend.rtpPlayCount++;
+    return (int32_t)((gBackend.rtpDataLen * 1000U) / 24000U);
+}
+
 static void stopAllLocked(void) {
+    rtpStreamStopLocked();
     if (gBackend.aacReady) {
         if (gBackend.looperStopHe) gBackend.looperStopHe();
         if (gBackend.stop) {
@@ -581,6 +856,8 @@ static int32_t playHeEventsLocked(const MEngineEvent *events, int32_t count,
                                   int32_t nominalDurMs, uint8_t hwGain,
                                   int32_t loopCount, int32_t intervalMs) {
     if (count <= 0 || count > 16) return nominalDurMs;
+
+    rtpStreamStopLocked();
 
     if (!gBackend.aacReady) {
         initAacLocked();
@@ -664,6 +941,31 @@ static MEnginePattern translateXiaomiEffectToMEngine(int32_t effectId) {
         case 21: // EFFECT_TEXTURE_TICK / micro detent (Meizu 7_volume.he)
             p.count = 1; p.nominalDurMs = 9;
             p.events[0] = {HE_TYPE_TRANSIENT, 0, 44, 84, 0};
+            return p;
+
+        // ---- Xiaomi native HyperOS haptic IDs 6..9 (stock Xiaomi odm uses
+        // sys.haptic.popup=6, keyboard=7, alert=8, switch=9). Apps such as
+        // com.baidu.input_mi hardcode id 7 (MIUI_KEYBOARD) and probe it via
+        // Vibrator.areEffectsSupported() before using the intensity-aware
+        // HapticFeedbackUtil.performExtHapticFeedback(7, suitIntensity, ...) path.
+        case 6: // popup.normal / gear_heavy (Meizu 11_gesture.he, firmer)
+            p.count = 1; p.nominalDurMs = 16;
+            p.events[0] = {HE_TYPE_TRANSIENT, 0, 80, 62, 0};
+            return p;
+
+        case 7: // MIUI_KEYBOARD / flick.light / scroll.edge — crisp key tick
+            p.count = 1; p.nominalDurMs = 10;
+            p.events[0] = {HE_TYPE_TRANSIENT, 0, 62, 82, 0};
+            return p;
+
+        case 8: // alert / mesh.heavy — heavy single knock
+            p.count = 1; p.nominalDurMs = 20;
+            p.events[0] = {HE_TYPE_TRANSIENT, 0, 92, 52, 0};
+            return p;
+
+        case 9: // switch / zaxis_switch (Meizu 6_widget_sync.he)
+            p.count = 1; p.nominalDurMs = 15;
+            p.events[0] = {HE_TYPE_TRANSIENT, 0, 84, 70, 0};
             return p;
 
         // ---- Xiaomi HyperOS 2.0 sys.haptic.* Mapped Effects (10..28) ----
@@ -758,17 +1060,66 @@ static MEnginePattern translateXiaomiEffectToMEngine(int32_t effectId) {
             p.events[0] = {HE_TYPE_TRANSIENT, 0, 80, 68, 0};
             return p;
 
-        // ---- Xiaomi ExtHaptic / Haptic 2.0 Extended Effects (160..255) ----
-        case 192: // 0xC0 — Settings Haptic 2.0 feature gate & crisp click
+        // ---- Xiaomi ExtHaptic / Haptic 2.0 Extended Effects (72..99, 154..255) ----
+        case 159: // fodMotionRipple (Settings HapticDetailActivity demo)
+            p.count = 2; p.nominalDurMs = 95;
+            p.events[0] = {HE_TYPE_CONTINUOUS, 0, 58, 70, 55};
+            p.events[1] = {HE_TYPE_TRANSIENT, 70, 82, 84, 0};
+            return p;
+
+        case 162: // GestureBackPull (Settings HapticDetailActivity demo)
+            p.count = 1; p.nominalDurMs = 14;
+            p.events[0] = {HE_TYPE_TRANSIENT, 0, 58, 68, 0};
+            return p;
+
+        case 163: // GestureBackRelease (Settings HapticDetailActivity demo)
+            p.count = 1; p.nominalDurMs = 12;
+            p.events[0] = {HE_TYPE_TRANSIENT, 0, 74, 86, 0};
+            return p;
+
+        case 167: // feedbackPositive (Settings HapticDetailActivity demo)
+            p.count = 2; p.nominalDurMs = 80;
+            p.events[0] = {HE_TYPE_TRANSIENT, 0, 66, 70, 0};
+            p.events[1] = {HE_TYPE_TRANSIENT, 55, 88, 84, 0};
+            return p;
+
+        case 169: // lockdown (Settings HapticDetailActivity demo)
+            p.count = 2; p.nominalDurMs = 95;
+            p.events[0] = {HE_TYPE_TRANSIENT, 0, 92, 42, 0};
+            p.events[1] = {HE_TYPE_TRANSIENT, 65, 96, 36, 0};
+            return p;
+
+        case 171: // todoAlldone (Settings HapticDetailActivity demo)
+            p.count = 3; p.nominalDurMs = 195;
+            p.events[0] = {HE_TYPE_TRANSIENT, 0, 64, 72, 0};
+            p.events[1] = {HE_TYPE_TRANSIENT, 68, 80, 82, 0};
+            p.events[2] = {HE_TYPE_TRANSIENT, 140, 95, 90, 0};
+            return p;
+
+        case 192: // 0xC0 — Settings Haptic Demo Video (fallback if 24kHz bin missing)
             p.count = 1; p.nominalDurMs = 15;
             p.events[0] = {HE_TYPE_TRANSIENT, 0, 82, 75, 0};
             return p;
 
+        case 209: // ScreenLock (Settings HapticDetailActivity demo)
+            p.count = 1; p.nominalDurMs = 16;
+            p.events[0] = {HE_TYPE_TRANSIENT, 0, 84, 78, 0};
+            return p;
+
+        case 210: // FingerprintUnlock (Settings HapticDetailActivity demo)
+            p.count = 1; p.nominalDurMs = 14;
+            p.events[0] = {HE_TYPE_TRANSIENT, 0, 78, 86, 0};
+            return p;
+
         default:
-            if (effectId >= 160 && effectId <= 175) {
-                // Fine picker / slider / scroll ticks
-                p.count = 1; p.nominalDurMs = 10;
-                p.events[0] = {HE_TYPE_TRANSIENT, 0, 54, 80, 0};
+            if (effectId >= 72 && effectId <= 99) {
+                // System motion / charge / unlock / launcher effects
+                p.count = 1; p.nominalDurMs = 16;
+                p.events[0] = {HE_TYPE_TRANSIENT, 0, 76, 74, 0};
+            } else if (effectId >= 154 && effectId <= 175) {
+                // Fine picker / slider / scroll / FOD ripple ticks
+                p.count = 1; p.nominalDurMs = 11;
+                p.events[0] = {HE_TYPE_TRANSIENT, 0, 56, 80, 0};
             } else if (effectId >= 176 && effectId <= 191) {
                 // Camera shutter / icon snap (Meizu C_camera / B_homescreen_icon_snap)
                 p.count = 1; p.nominalDurMs = 15;
@@ -782,6 +1133,19 @@ static MEnginePattern translateXiaomiEffectToMEngine(int32_t effectId) {
                 p.count = 2; p.nominalDurMs = 75;
                 p.events[0] = {HE_TYPE_TRANSIENT, 0, 75, 72, 0};
                 p.events[1] = {HE_TYPE_TRANSIENT, 50, 88, 60, 0};
+            } else if (effectId == 403 || effectId == 408) {
+                // HyperOS Negative / dislike — firm double knock
+                p.count = 2; p.nominalDurMs = 70;
+                p.events[0] = {HE_TYPE_TRANSIENT, 0, 82, 55, 0};
+                p.events[1] = {HE_TYPE_TRANSIENT, 45, 86, 50, 0};
+            } else if (effectId == 410) {
+                // HyperOS longpress (Meizu 3_press.he)
+                p.count = 1; p.nominalDurMs = 24;
+                p.events[0] = {HE_TYPE_TRANSIENT, 0, 94, 50, 0};
+            } else if (effectId >= 401 && effectId <= 407) {
+                // HyperOS micon / cardslide / answer / like — crisp medium click
+                p.count = 1; p.nominalDurMs = 14;
+                p.events[0] = {HE_TYPE_TRANSIENT, 0, 74, 72, 0};
             } else {
                 // Safe crisp medium click fallback
                 p.count = 1; p.nominalDurMs = 14;
@@ -799,9 +1163,10 @@ static int32_t playDynamicEffectLocked(const int32_t *data, int32_t count,
     if (!data || count <= 0) return 0;
 
     bool skip = false;
-    uint8_t hwGain = computeHwGainLocked(1.0f, true, &skip);
+    uint8_t hwGain = computeHwGainLocked(1.0f, true, true, &skip);
     if (skip) return 0;
 
+    rtpStreamStopLocked();
     if (!gBackend.aacReady) initAacLocked();
 
     // Case A: Already raw AAC RichTap HE 1.0 or HE 2.0 payload
@@ -932,9 +1297,14 @@ static int32_t playDynamicEffectLocked(const int32_t *data, int32_t count,
 static const int32_t kSupportedEffects[] = {
     // AOSP predefined effects
     0, 1, 2, 3, 4, 5, 21,
+    // Xiaomi native HyperOS haptic IDs (popup / MIUI_KEYBOARD / alert / switch)
+    6, 7, 8, 9,
     // Xiaomi HyperOS 2.0 sys.haptic.* IDs
     10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28,
-    // Xiaomi ExtHaptic / Haptic 2.0 IDs (incl. 192 / 0xC0 for Settings Haptic UI)
+    // Xiaomi System UI / charge / unlock / screenshot / launcher ExtHaptic IDs
+    72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 91, 92, 96, 98,
+    // Xiaomi ExtHaptic / Haptic 2.0 IDs (incl. 159 FOD ripple & 192 / 0xC0 Settings demo video)
+    154, 155, 156, 157, 158, 159,
     160, 161, 162, 163, 164, 165, 166, 167, 168, 169,
     170, 171, 172, 173, 174, 175, 176, 177, 178, 179,
     180, 181, 182, 183, 184, 185, 186, 187, 188, 189,
@@ -942,6 +1312,8 @@ static const int32_t kSupportedEffects[] = {
     200, 201, 202, 203, 204, 205, 206, 207, 208, 209,
     210, 211, 212, 213, 214, 215, 216, 217, 218, 219,
     220,
+    // HyperOS 3+/4 UI effects (micon, cardslide, Negative, answer, like/dislike, longpress)
+    401, 402, 403, 405, 406, 407, 408, 410,
 };
 
 static const int32_t kSupportedPrimitives[] = {
@@ -1017,6 +1389,7 @@ static binder_status_t extOnTransact(AIBinder *binder, transaction_code_t code,
 
             pthread_mutex_lock(&gBackend.lock);
             int32_t dur = playDynamicEffectLocked(data, dataLen, loop, interval);
+            gBackend.extPlayCount++;
             pthread_mutex_unlock(&gBackend.lock);
             ALOGD("IVibratorExt::play len=%d loop=%d interval=%lld id=%d -> %dms",
                   dataLen, loop, (long long)interval, effectId, dur);
@@ -1051,25 +1424,39 @@ static binder_status_t extOnTransact(AIBinder *binder, transaction_code_t code,
                 case 0: // Settings haptic_feedback_infinite_intensity slider
                     gBackend.globalIntensity = clampf(amp, 0.0f, 1.5f);
                     gBackend.disabled = (amp <= 0.001f);
+                    if (__atomic_load_n(&gBackend.rtpActive, __ATOMIC_ACQUIRE)) {
+                        rtpApplyLiveGainLocked(gBackend.disabled ? 0 :
+                                               computeRtpGainFromLevel(gBackend.globalIntensity));
+                    }
                     ALOGI("setAmplitudeExt(global): %.3f", gBackend.globalIntensity);
                     break;
-                case 1: // Per-vibration temporary intensity
+                case 1: // Per-vibration suitIntensity (TAG=haptic_feedback_infinite_intensity)
                     gBackend.tempIntensity = clampf(amp, 0.0f, 1.5f);
                     gBackend.hasTempIntensity = true;
                     gBackend.tempIntensityTsNs = nowMonotonicNs();
+                    gBackend.lastTempIntensity = gBackend.tempIntensity;
                     break;
-                case 2: // Disable toggle
-                    gBackend.disabled = (amp <= 0.001f);
-                    ALOGI("setAmplitudeExt(disable): disabled=%d (amp=%.3f)", gBackend.disabled, amp);
+                case 2: {
+                    // haptic_feedback_disable=1: system_server calls IVibrator::off()
+                    // + setAmplitudeExt(0, 2) but never sends a matching "enable"
+                    // when the switch is turned back on, and it already filters
+                    // haptic feedback itself. Treat this as a one-shot stop only;
+                    // never latch a persistent disable (that left all touch haptics
+                    // dead after toggling the switch off -> on).
+                    gBackend.hasTempIntensity = false;
+                    gBackend.hasEffectStrength = false;
+                    if (amp <= 0.001f) stopAllLocked();
+                    ALOGI("setAmplitudeExt(disable-stop): amp=%.3f", amp);
                     break;
-                case 3: // BCL throttle
+                }
+                case 3: // BCL / low-power throttle
                     gBackend.bclScale = clampf(amp, 0.1f, 1.0f);
                     break;
                 case 4: // Camera / recording weaken
                     gBackend.weakenScale = clampf(amp, 0.1f, 1.0f);
                     break;
                 default:
-                    gBackend.globalIntensity = clampf(amp, 0.0f, 1.5f);
+                    ALOGW("setAmplitudeExt: ignoring unknown flag=%d amp=%.3f", flag, amp);
                     break;
             }
             pthread_mutex_unlock(&gBackend.lock);
@@ -1161,17 +1548,25 @@ static binder_status_t vibOnTransact(AIBinder *binder, transaction_code_t code,
 
             pthread_mutex_lock(&gBackend.lock);
             bool skip = false;
-            bool isLong = (timeoutMs > 35);
+            // <= 40 ms one-shots are UI / IME key ticks (IMEs without the Xiaomi
+            // haptic SDK encode their strength slider as the pulse length, e.g.
+            // Baidu fallback = 40 ms * strength). Longer pulses are ringtone /
+            // notification / alarm waveforms scaled by the framework amplitude.
+            bool isLong = (timeoutMs > 40);
+            bool userHaptic = !isLong;
             float scale = gBackend.externalAmplitude;
-            uint8_t hwGain = computeHwGainLocked(scale, isLong, &skip);
+            uint8_t hwGain = computeHwGainLocked(scale, isLong, userHaptic, &skip);
+            gBackend.lastOnIsUserHaptic = userHaptic;
+            gBackend.onCount++;
 
             if (!skip) {
                 if (!gBackend.aacReady) initAacLocked();
                 if (!isLong) {
-                    // Short oneshot pulse (e.g. 3rd-party IME or UI tap): crisp LRA transient
+                    // Short oneshot pulse: crisp LRA transient whose strength tracks
+                    // the requested length (4 ms -> 37, 12 ms -> 51, 20 ms -> 65, 40 ms -> 100)
                     MEngineEvent ev = {
                         HE_TYPE_TRANSIENT, 0,
-                        clampi(45 + timeoutMs * 2, 48, 92),
+                        clampi(30 + (timeoutMs * 7) / 4, 34, 100),
                         76, 0
                     };
                     (void)playHeEventsLocked(&ev, 1, timeoutMs, hwGain, 1, 0);
@@ -1184,9 +1579,11 @@ static binder_status_t vibOnTransact(AIBinder *binder, transaction_code_t code,
                     };
                     (void)playHeEventsLocked(&ev, 1, timeoutMs, hwGain, 1, 0);
                 } else if (gBackend.aacReady && gBackend.looperOn) {
+                    rtpStreamStopLocked();
                     applyHwGainLocked(hwGain);
                     gBackend.looperOn((uint32_t)timeoutMs);
                 } else {
+                    rtpStreamStopLocked();
                     ffPlayConstantLocked(timeoutMs, hwGain);
                 }
             }
@@ -1217,6 +1614,26 @@ static binder_status_t vibOnTransact(AIBinder *binder, transaction_code_t code,
             else strengthScale = 1.00f;                        // STRONG
 
             pthread_mutex_lock(&gBackend.lock);
+            gBackend.lastEffectId = effect;
+            gBackend.performCount++;
+
+            // Effect 192 (0xC0): HyperOS Settings Haptic Demo Video (20.02s 24kHz PCM).
+            // Stream even if currently muted (slider at 0%) so dragging the slider up
+            // mid-video immediately fades the synchronized vibration in.
+            if (effect == 192) {
+                int32_t rtpDur = rtpStreamStartDemoLocked();
+                if (rtpDur > 0) {
+                    pthread_mutex_unlock(&gBackend.lock);
+                    if (callback) {
+                        schedulerArm(callback, rtpDur);
+                        AIBinder_decStrong(callback);
+                    }
+                    st = writeOkStatus(out);
+                    if (st != STATUS_OK) return st;
+                    return AParcel_writeInt32(out, rtpDur);
+                }
+            }
+
             int64_t now = nowMonotonicNs();
             if (gBackend.hasEffectStrength && gBackend.pendingEffectId == effect &&
                 (now - gBackend.pendingEffectTsNs) < 250000000LL) {
@@ -1225,7 +1642,7 @@ static binder_status_t vibOnTransact(AIBinder *binder, transaction_code_t code,
             }
 
             bool skip = false;
-            uint8_t hwGain = computeHwGainLocked(strengthScale, false, &skip);
+            uint8_t hwGain = computeHwGainLocked(strengthScale, false, true, &skip);
             MEnginePattern pat = translateXiaomiEffectToMEngine(effect);
             int32_t durationMs = pat.nominalDurMs;
 
@@ -1256,14 +1673,20 @@ static binder_status_t vibOnTransact(AIBinder *binder, transaction_code_t code,
             float amp = 1.0f;
             binder_status_t st = AParcel_readFloat(in, &amp);
             if (st != STATUS_OK) return st;
-            if (amp <= 0.0f || amp > 1.0f) {
-                return writeIllegalArgStatus(out, "amplitude must be in (0.0, 1.0]");
+            if (isnan(amp) || amp < 0.0f || amp > 1.5f) {
+                return writeIllegalArgStatus(out, "amplitude must be in [0.0, 1.5]");
             }
             pthread_mutex_lock(&gBackend.lock);
-            gBackend.externalAmplitude = amp;
-            bool skip = false;
-            uint8_t hwGain = computeHwGainLocked(amp, true, &skip);
-            if (!skip) applyHwGainLocked(hwGain);
+            if (__atomic_load_n(&gBackend.rtpActive, __ATOMIC_ACQUIRE)) {
+                // Live demo video slider (VibratorFeatureUtil.setAmplitude, 0.0..1.0)
+                rtpApplyLiveGainLocked(computeRtpGainFromLevel(amp));
+            } else if (amp > 0.0f) {
+                float clamped = clampf(amp, 0.0f, 1.0f);
+                gBackend.externalAmplitude = clamped;
+                bool skip = false;
+                uint8_t hwGain = computeHwGainLocked(clamped, true, gBackend.lastOnIsUserHaptic, &skip);
+                if (!skip) applyHwGainLocked(hwGain);
+            }
             pthread_mutex_unlock(&gBackend.lock);
             return writeOkStatus(out);
         }
@@ -1360,7 +1783,7 @@ static binder_status_t vibOnTransact(AIBinder *binder, transaction_code_t code,
 
             pthread_mutex_lock(&gBackend.lock);
             bool skip = false;
-            uint8_t hwGain = computeHwGainLocked(1.0f, curTimeMs > 35, &skip);
+            uint8_t hwGain = computeHwGainLocked(1.0f, curTimeMs > 35, true, &skip);
             int32_t totalDur = curTimeMs > 10 ? curTimeMs : 15;
             if (!skip && evCount > 0) {
                 totalDur = playHeEventsLocked(events, evCount, totalDur, hwGain, 1, 0);
@@ -1418,6 +1841,29 @@ static binder_status_t vibOnTransact(AIBinder *binder, transaction_code_t code,
 // ============================================================================
 // Service Entry Point
 // ============================================================================
+// `dumpsys android.hardware.vibrator.IVibrator/default` state report
+static binder_status_t vibOnDump(AIBinder *binder, int fd, const char **args, uint32_t numArgs) {
+    (void)binder; (void)args; (void)numArgs;
+    pthread_mutex_lock(&gBackend.lock);
+    dprintf(fd,
+            "Meizu mEngine <-> HyperOS 4 vibrator bridge\n"
+            "  aacReady=%d ffFd=%d f0=%.1fHz q=%.1f\n"
+            "  globalIntensity=%.3f externalAmplitude=%.3f disabled=%d\n"
+            "  bclScale=%.3f weakenScale=%.3f lastHwGain=%u\n"
+            "  lastEffectId=%d lastTempIntensity=%.3f lastOnIsUserHaptic=%d\n"
+            "  performCount=%u onCount=%u extPlayCount=%u rtpPlayCount=%u rtpActive=%d rtpLiveGain=%d usage=%d\n",
+            gBackend.aacReady, gBackend.ffFd, gBackend.resonantFreqHz, gBackend.qFactor,
+            gBackend.globalIntensity, gBackend.externalAmplitude, gBackend.disabled,
+            gBackend.bclScale, gBackend.weakenScale, gBackend.lastHwGain,
+            gBackend.lastEffectId, gBackend.lastTempIntensity, gBackend.lastOnIsUserHaptic,
+            gBackend.performCount, gBackend.onCount, gBackend.extPlayCount,
+            gBackend.rtpPlayCount, __atomic_load_n(&gBackend.rtpActive, __ATOMIC_ACQUIRE),
+            __atomic_load_n(&gBackend.rtpLiveGain, __ATOMIC_ACQUIRE),
+            gBackend.currentUsage);
+    pthread_mutex_unlock(&gBackend.lock);
+    return STATUS_OK;
+}
+
 static AIBinder *createVibratorWithExt(AIBinder_Class *vibClass, AIBinder_Class *extClass) {
     AIBinder *vib = AIBinder_new(vibClass, nullptr);
     AIBinder *ext = AIBinder_new(extClass, nullptr);
@@ -1461,6 +1907,7 @@ int main(void) {
         ALOGE("Failed to define AIDL binder classes");
         return 1;
     }
+    AIBinder_Class_setOnDump(vibClass, vibOnDump);
 
     // 1) Primary HyperOS 4 service: android.hardware.vibrator.IVibrator/vibratorfeature
     AIBinder *featureBinder = createVibratorWithExt(vibClass, extClass);
