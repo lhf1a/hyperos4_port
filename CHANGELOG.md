@@ -1,0 +1,21 @@
+# 魅族 20 INFINITY（m2392）HyperOS 4 更新日志
+
+## 2026-11-29（对比 2026-11-28 首版发布）
+
+- **内核版本**：`6.18.33-android17-6-lhf1a-g115f99cab957`（内置 BakaSU + SUSFS v2.4.0 Inline Hook）
+- **配套 Recovery**：`Skyward Recovery 0.5.1`（构建署名：`© 2026 Kirk Lin · 令和为一 lhf1a@github`）
+
+### 新增与修复
+1. **新增专属适配 Skyward Recovery 0.5.1**：
+   - 全链路禁用并剔除 `fastbootd`，避免 `m2392` 硬件风险；
+   - 双内核通用兼容官方 Flyme 12（Linux 5.15，`qrtr-ns` 按版本启停 + `remoteproc` 启动 ADSP）与 Linux 6.18.33；
+   - 修复多指触控滚指丢键与键盘按键误判滚动；
+   - 支持 KeyMint + Gatekeeper 用户 0 锁屏解密、MTP/ADB、Wi-Fi、高压线性马达、ADSP 电量与健康读取，以及原生 `flash-logical` 动态分区扩容刷写。
+2. **屏下光学指纹（FOD）调光与防闪屏优化**（`5d52aa9`）：
+   - 引入基于 NT37290 BOE 21 点亮度曲线的 0-buffer `SOLID_COLOR` 全屏压暗层，消除原 HyperOS 异常蒙版与约 35 MiB 显存占用；
+   - 同步 HBM 开关与压暗层扫描时序（24 ms / 20 ms），消除按压与松手闪白。
+3. **FlymePay 与 NFC 闪付修复**（`1211e8a`）：
+   - 修复 eSE / IMEI / NFC 路由（`0xC0`）与双击电源键快捷唤起闪付。
+4. **内核版本号与打包升级**：
+   - 内核版本加入 `lhf1a` 标识；
+   - 提供带 Skyward Recovery 的一体线刷包、Skyward Recovery 独立包（含 `.img` 与线刷包）、Skyward/OrangeFox 通用卡刷包及纯中文《刷机教程.md》。
