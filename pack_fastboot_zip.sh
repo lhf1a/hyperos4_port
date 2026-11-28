@@ -10,8 +10,10 @@ FLASHTOOLS_ZIP="$WS/work/ref/build_local_hyperos/tools/flashscript/flashtools.zi
 
 STAGE="${STAGE:-$HERE/work_build/fastboot_stage}"
 ZIP_NAME="${ZIP_NAME:-HyperOS4-m2392-k618-OS4.0.4.0-Fastboot.zip}"
-BUILD_LABEL="${BUILD_LABEL:-Linux 6.18.33 + HyperOS 4 (OS4.0.4.0)}"
+BUILD_LABEL="${BUILD_LABEL:-Linux 6.18.33 (lhf1a) + HyperOS 4 (OS4.0.4.0)}"
 README_SRC="${README_SRC:-$HERE/FLASHING_README.md}"
+INCLUDE_RECOVERY="${INCLUDE_RECOVERY:-1}"
+RECOVERY_IMG="${RECOVERY_IMG:-$WS/work/skyward_recovery/dist/skyward-m2392-recovery.img}"
 OUT_ZIP="$OUT/$ZIP_NAME"
 
 REQUIRED=(
@@ -24,6 +26,9 @@ REQUIRED=(
   "$OUT/super.img"
   "$FLASHTOOLS_ZIP"
 )
+if [ "$INCLUDE_RECOVERY" = "1" ]; then
+  REQUIRED+=("$RECOVERY_IMG")
+fi
 for f in "${REQUIRED[@]}"; do
   [ -f "$f" ] || { echo "ERROR: missing required file: $f" >&2; exit 1; }
 done
@@ -54,6 +59,9 @@ cp -f "$KDIST/vendor_boot.img" "$STAGE/images/vendor_boot.img"
 cp -f "$OUT/init_boot.img" "$STAGE/images/init_boot.img"
 cp -f "$OUT/vbmeta.img" "$STAGE/images/vbmeta.img"
 cp -f "$OUT/vbmeta_system.img" "$STAGE/images/vbmeta_system.img"
+if [ "$INCLUDE_RECOVERY" = "1" ]; then
+  cp -f "$RECOVERY_IMG" "$STAGE/images/recovery.img"
+fi
 
 echo "=== [2/5] Compressing super.img with zstd ==="
 SUPER_SHA256=$(sha256sum "$OUT/super.img" | awk '{print $1}')
@@ -62,75 +70,84 @@ echo "Source super.img: $SUPER_SZ bytes, sha256=$SUPER_SHA256"
 zstd -3 -T0 -c "$OUT/super.img" > "$STAGE/images/super.img.zst"
 ls -lh "$STAGE/images/super.img.zst"
 
-echo "=== [3/5] Writing flash_windows.bat, flash_linux.sh, README.md, and sha256sums.txt ==="
+echo "=== [3/5] Writing flash_windows.bat, flash_linux.sh, 刷机教程.md, and sha256sums.txt ==="
 if [ -f "$README_SRC" ]; then
-  cp -f "$README_SRC" "$STAGE/README.md"
+  cp -f "$README_SRC" "$STAGE/刷机教程.md"
+fi
+
+REC_WIN_LINE=""
+REC_LIN_LINE=""
+if [ "$INCLUDE_RECOVERY" = "1" ]; then
+  REC_WIN_LINE='bin\Windows\fastboot.exe flash recovery_a "images\recovery.img" || goto :fail'
+  REC_LIN_LINE='fastboot "${FB_ARGS[@]}" flash recovery_a images/recovery.img'
 fi
 
 cat > "$STAGE/flash_windows.bat" <<BATEOF
 @echo off
+chcp 65001 >nul
 setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0"
 title Meizu 20 INFINITY (m2392) - ${BUILD_LABEL}
 
 echo ============================================================
-echo   Meizu 20 INFINITY (m2392) Bootloader Fastboot Flasher
+echo   魅族 20 INFINITY (m2392) Bootloader 线刷脚本
 echo   ${BUILD_LABEL}
+echo   构建署名: 令和为一 lhf1a@github
 echo ============================================================
 echo.
-echo [WARNING] Make sure the phone is in Bootloader Fastboot mode
-echo           (Vol- + Power, or: adb reboot bootloader).
-echo           NEVER enter userspace fastbootd on m2392!
+echo [安全警告] 请确认手机处于 Bootloader Fastboot 模式
+echo            (关机按 音量下 + 电源键，或执行 adb reboot bootloader)
+echo            严禁在魅族 20 INFINITY (m2392) 上进入 userspace fastbootd!
 echo.
 
 if not exist "bin\Windows\fastboot.exe" (
-    echo [ERROR] bin\Windows\fastboot.exe not found. Please extract the full ZIP first.
+    echo [错误] 未找到 bin\Windows\fastboot.exe，请先完整解压压缩包。
     pause
     exit /b 1
 )
 if not exist "bin\Windows\zstd.exe" (
-    echo [ERROR] bin\Windows\zstd.exe not found. Please extract the full ZIP first.
+    echo [错误] 未找到 bin\Windows\zstd.exe，请先完整解压压缩包。
     pause
     exit /b 1
 )
 
 if not exist "images\super.img" (
     if exist "images\super.img.zst" (
-        echo [1/3] Decompressing images\super.img.zst ...
+        echo [1/3] 正在解压 images\super.img.zst ...
         bin\Windows\zstd.exe -d -f "images\super.img.zst" -o "images\super.img.tmp"
         if errorlevel 1 (
             del /q "images\super.img.tmp" 2>nul
-            echo [ERROR] Failed to decompress images\super.img.zst ^(need ~8 GB free space^).
+            echo [错误] 解压 images\super.img.zst 失败（目标磁盘至少需要约 8 GB 可用空间）。
             pause
             exit /b 1
         )
         move /y "images\super.img.tmp" "images\super.img" >nul
         del /q "images\super.img.zst" 2>nul
     ) else (
-        echo [ERROR] Missing images\super.img and images\super.img.zst!
+        echo [错误] 缺少 images\super.img 与 images\super.img.zst！
         pause
         exit /b 1
     )
 ) else (
-    echo [1/3] Found images\super.img, skipping decompression.
+    echo [1/3] 已检测到 images\super.img，跳过解压。
 )
 
 set "WIPE="
-set /p "WIPE=Wipe data (REQUIRED when switching from Flyme/AOSP/other ROMs)? [y/N]: "
+set /p "WIPE=是否清除用户数据（首次刷入或从 Flyme/其他系统切换必须输入 y）? [y/N]: "
 
 echo.
-echo Waiting for device in Bootloader Fastboot mode ...
+echo 正在等待 Bootloader Fastboot 设备连接 ...
 set "IS_US="
 for /f "tokens=2 delims=: " %%A in ('bin\Windows\fastboot.exe getvar is-userspace 2^>^&1 ^| findstr /i "is-userspace"') do set "IS_US=%%A"
 if /i "!IS_US!"=="yes" (
-    echo [ERROR] Device is in userspace fastbootd!
-    echo NEVER flash or stay in fastbootd on Meizu 20 INFINITY ^(m2392^).
-    echo Reboot to Bootloader ^(Vol- + Power, or: fastboot reboot bootloader^) and retry.
+    echo [错误] 检测到设备处于 userspace fastbootd!
+    echo 严禁在魅族 20 INFINITY ^(m2392^) 上使用或停留于 fastbootd!
+    echo 请先重启回 Bootloader ^(音量下 + 电源键，或 fastboot reboot bootloader^) 后重试。
     pause
     exit /b 1
 )
 
-echo [2/3] Flashing Slot A + super partitions ...
+echo [2/3] 正在刷写 Slot A 分区与 super（含 Skyward Recovery） ...
 bin\Windows\fastboot.exe set_active a || goto :fail
 bin\Windows\fastboot.exe flash vbmeta_a "images\vbmeta.img" || goto :fail
 bin\Windows\fastboot.exe flash vbmeta_system_a "images\vbmeta_system.img" || goto :fail
@@ -138,22 +155,23 @@ bin\Windows\fastboot.exe flash boot_a "images\boot.img" || goto :fail
 bin\Windows\fastboot.exe flash dtbo_a "images\dtbo.img" || goto :fail
 bin\Windows\fastboot.exe flash vendor_boot_a "images\vendor_boot.img" || goto :fail
 bin\Windows\fastboot.exe flash init_boot_a "images\init_boot.img" || goto :fail
+${REC_WIN_LINE}
 bin\Windows\fastboot.exe flash super "images\super.img" || goto :fail
 
 set "DO_WIPE="
 if /i "!WIPE!"=="y" set "DO_WIPE=1"
 if /i "!WIPE!"=="yes" set "DO_WIPE=1"
 if defined DO_WIPE (
-    echo [3/3] Erasing metadata and userdata ...
+    echo [3/3] 正在擦除 metadata 与 userdata ...
     bin\Windows\fastboot.exe erase metadata || goto :fail
     bin\Windows\fastboot.exe erase userdata || goto :fail
 ) else (
-    echo [3/3] Skipping data wipe.
+    echo [3/3] 已跳过清除数据（保留数据升级）。
 )
 
 echo.
 echo ============================================================
-echo   Flash complete! Rebooting device ...
+echo   刷机完成！正在重启手机 ...
 echo ============================================================
 bin\Windows\fastboot.exe reboot
 pause
@@ -161,7 +179,7 @@ exit /b 0
 
 :fail
 echo.
-echo [ERROR] Fastboot command failed! Please check USB connection and Bootloader mode.
+echo [错误] Fastboot 刷写失败！请检查 USB 连接、驱动以及是否处于 Bootloader 模式。
 pause
 exit /b 1
 BATEOF
@@ -267,6 +285,7 @@ fastboot "\${FB_ARGS[@]}" flash boot_a images/boot.img
 fastboot "\${FB_ARGS[@]}" flash dtbo_a images/dtbo.img
 fastboot "\${FB_ARGS[@]}" flash vendor_boot_a images/vendor_boot.img
 fastboot "\${FB_ARGS[@]}" flash init_boot_a images/init_boot.img
+${REC_LIN_LINE}
 fastboot "\${FB_ARGS[@]}" flash super images/super.img
 
 case "\${WIPE_OPT:-n}" in
@@ -290,7 +309,10 @@ bash -n "$STAGE/flash_linux.sh"
 (
   cd "$STAGE"
   {
-    sha256sum images/boot.img images/dtbo.img images/vendor_boot.img images/init_boot.img images/vbmeta.img images/vbmeta_system.img images/super.img.zst
+    IMG_LIST=(images/boot.img images/dtbo.img images/vendor_boot.img images/init_boot.img images/vbmeta.img images/vbmeta_system.img)
+    [ -f images/recovery.img ] && IMG_LIST+=(images/recovery.img)
+    IMG_LIST+=(images/super.img.zst)
+    sha256sum "${IMG_LIST[@]}"
     echo "$SUPER_SHA256  images/super.img"
   } > sha256sums.txt
 )
@@ -298,7 +320,7 @@ bash -n "$STAGE/flash_linux.sh"
 echo "=== [4/5] Packing uncompressed store-mode ZIP ($OUT_ZIP) ==="
 (
   cd "$STAGE"
-  zip -0 -r "$OUT_ZIP" bin images flash_windows.bat flash_linux.sh sha256sums.txt $([ -f README.md ] && echo README.md) >/dev/null
+  zip -0 -r "$OUT_ZIP" bin images flash_windows.bat flash_linux.sh sha256sums.txt $([ -f 刷机教程.md ] && echo 刷机教程.md) >/dev/null
 )
 
 echo "=== [5/5] Verifying Fastboot ZIP integrity and super.img.zst stream ==="

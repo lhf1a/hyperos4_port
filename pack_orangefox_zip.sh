@@ -189,8 +189,8 @@ flash_img() {
   unzip -p "\$ZIPFILE" "\$entry" > "\$BYNAME/\$part" || abort "Failed flashing \$part"
 }
 
-# Unmount dynamic partitions if mounted before writing super
-for mp in /system_root /system /system_ext /product /vendor /odm /vendor_dlkm /system_dlkm; do
+# Unmount dynamic partitions if mounted before writing super (supports both Skyward and OrangeFox)
+for mp in /mnt/system /mnt/system_ext /mnt/product /system_root /system /system_ext /product /vendor /odm /vendor_dlkm /system_dlkm; do
   umount -f "\$mp" 2>/dev/null || true
 done
 
@@ -228,9 +228,9 @@ fi
 rm -rf "\$WORKDIR"
 
 ui_print "============================================="
-ui_print "  Flash complete! (OrangeFox recovery intact)"
+ui_print "  Flash complete! (Skyward/OrangeFox intact)"
 ui_print "  NOTE: If switching from EvolutionX / Flyme,"
-ui_print "  run Wipe -> Format Data (yes) before reboot."
+ui_print "  wipe/format Data before rebooting to system."
 ui_print "============================================="
 exit 0
 UBEOF

@@ -1,77 +1,104 @@
-# HyperOS 4 (`OS4.0.4.0.XOBCNXM`) for Meizu 20 INFINITY (`m2392`) — Root Prod Release
+# 魅族 20 INFINITY（m2392）HyperOS 4（OS4.0.4.0.XOBCNXM）刷机教程
 
-**Build / 版本**: `HyperOS4-m2392-k618-OS4.0.4.0-root-prod`  
-**Kernel / 内核**: Linux `6.18.33` (Built-in **BakaSU** + **SUSFS v2.4.0** inline hook)  
-**Profile / 配置**: `prod` (Early unauthenticated ADB / `adb root` disabled; BakaSU Manager APK pre-installed)  
-**Slot / 槽位**: Slot A (`_a`)
-
----
-
-## ⚠️ Important Warnings / 重要警告
-
-1. **NEVER enter userspace `fastbootd` (`fastboot reboot fastboot` / `adb reboot fastboot`)!**  
-   **严禁进入 userspace `fastbootd`！** 在魅族 20 INFINITY (`m2392`) 上进入 `fastbootd` 会导致**不可逆硬件损坏**。请始终仅在 **Bootloader Fastboot 模式**（音量下 + 电源键，或 `adb reboot bootloader`）或 **OrangeFox Recovery**（音量上 + 电源键，或 `adb reboot recovery`）下刷机。
-2. **Prerequisites / 刷机前置要求**:
-   - Unlocked Bootloader / 已解锁 Bootloader。
-   - Recommended stock base firmware: **Flyme 12.5.1.0A** on Slot A (`_a`) (ROM packages only flash `vbmeta_a`, `vbmeta_system_a`, `boot_a`, `dtbo_a`, `vendor_boot_a`, `init_boot_a`, and `super`; they do **not** overwrite `xbl`/`abl`/`tz`/`modem`/`dsp`/`recovery` or Slot B).
-   - **Data Wipe / 清除数据**: Switching from Flyme, EvolutionX, or any other ROM **requires formatting/wiping data** (`Format Data` in OrangeFox, or `y` when prompted by the Fastboot script). Upgrading from an earlier build of this HyperOS 4 port can dirty-flash without wiping data.
-3. **Verify SHA-256 / 校验文件完整性**: Always check the `.sha256` file before flashing.
+- **适配机型**：魅族 20 INFINITY（代号 `m2392` / `meizu20Inf`）
+- **系统版本**：HyperOS 4（`OS4.0.4.0.XOBCNXM`，Android 17）
+- **内核版本**：Linux `6.18.33-android17-6-lhf1a`（内置 BakaSU + SUSFS v2.4.0 Inline Hook）
+- **版本类型**：`root-prod`（预装 BakaSU 管理器，关闭未认证早期 ADB，默认启用生产安全策略）
+- **配套 Recovery**：Skyward Recovery `0.5.1`（魅族 20 INFINITY 专属适配版，兼容官方 Flyme 12 与 Linux 6.18 双内核）
+- **构建署名**：`令和为一 lhf1a@github`
+- **刷写槽位**：Slot A（`_a`）
 
 ---
 
-## Method 1: OrangeFox Recovery Flash / 方法一：OrangeFox Recovery 卡刷
+## 一、重要安全红线（必读）
 
-**Package / 刷机包**: `HyperOS4-m2392-k618-OS4.0.4.0-root-prod-OrangeFox.zip`
-
-### 中文步骤
-1. 下载卡刷包及对应的 `.sha256` 文件并核对校验值。
-2. 手机进入 **OrangeFox Recovery**（关机状态下按住 **音量上 + 电源键**，或执行 `adb reboot recovery`）。
-3. 将卡刷包拷贝到手机内置存储或 U 盘（也可用 ADB Sideload）。
-4. 在 OrangeFox 中选择该 `.zip` 滑动刷入（脚本会自动刷写 `_a` 槽位内核/启动镜像与 `super`，激活 Slot A，并保留 OrangeFox）。
-5. **首次刷入或跨系统刷入**（从 Flyme / EvolutionX 等切换）：刷完后点击 **清除 (Wipe) -> 格式化 Data 分区 (Format Data)**，输入 `yes` 确认。同源升级可直接跳过。
-6. 点击 **重启 -> 系统**，首次开机约需 1–3 分钟。
-
-### English Steps
-1. Download the OrangeFox ZIP and verify its checksum against `.sha256`.
-2. Boot into **OrangeFox Recovery** (hold **Vol+ + Power** while powered off, or run `adb reboot recovery`).
-3. Copy the ZIP to internal storage or USB-OTG (or use ADB Sideload).
-4. Select the ZIP in OrangeFox and swipe to flash (automatically flashes Slot A boot/kernel images, streams `super`, sets Slot A active, and keeps OrangeFox intact).
-5. **Clean install / switching ROMs** (from Flyme, EvolutionX, etc.): Go to **Wipe -> Format Data**, type `yes` to confirm. Dirty upgrades from an earlier build of this port can skip this step.
-6. Tap **Reboot -> System**. First boot takes ~1–3 minutes.
+1. **严禁进入 userspace `fastbootd`！**
+   - 严禁执行 `fastboot reboot fastboot`、`adb reboot fastboot`，也不要在任何界面或工具中进入 `fastbootd`。
+   - 在魅族 20 INFINITY（`m2392`）上进入 `fastbootd` 会导致**不可逆硬件损坏**。
+   - 刷机只允许在 **Bootloader Fastboot 模式**（关机按住 **音量下 + 电源键**，或执行 `adb reboot bootloader`）或 **Skyward Recovery / OrangeFox Recovery**（关机按住 **音量上 + 电源键**，或执行 `adb reboot recovery`）下进行。
+   - 本次发布的 Skyward Recovery 已在底层彻底屏蔽 `fastbootd`，线刷脚本也会在刷写前自动检测并拦截 `fastbootd` 状态。
+2. **严禁执行 `fastboot getvar all`**，严禁擅自擦除或刷写 `xbl`、`abl`、`tz`、`hyp`、`devcfg`、`modem`、`dsp`、基带/QCN 及 B 槽位分区。
+3. **刷机前置条件**：
+   - 手机已解锁 Bootloader；
+   - 推荐底包为 **官方 Flyme 12.5.1.0A（Slot A）**；
+   - 刷入前请务必核对 `.sha256` 校验文件，确认刷机包下载完整无损。
+4. **清除数据说明**：
+   - **首次刷入 / 跨系统切换**（从官方 Flyme、EvolutionX、AOSP 等切换至本包）：**必须清除/格式化数据**（线刷时输入 `y` 擦除 `metadata` 与 `userdata`；卡刷后在 Recovery 中格式化 Data）。
+   - **同源升级**（从本系列早期 HyperOS 4 移植版升级）：可直接保留数据覆盖刷入，无需清数据。
 
 ---
 
-## Method 2: Bootloader Fastboot Flash / 方法二：Bootloader 线刷
+## 二、刷机包说明
 
-**Package / 刷机包**: `HyperOS4-m2392-k618-OS4.0.4.0-root-prod-Fastboot.zip`
+本次发布共提供三类刷机包，请按需选择：
 
-### 中文步骤
-1. 下载线刷包并校验 `.sha256`，解压到**纯英文短路径**（例如 `C:\m2392_hyperos4\`），确保目标磁盘至少有 **15 GB** 可用空间（用于自动解压 `super.img.zst`）。
-2. 手机关机后按住 **音量下 + 电源键**（或执行 `adb reboot bootloader`）进入 **Bootloader Fastboot 模式**（⚠️ 切勿进入 `fastbootd`）。
-3. 使用数据线连接电脑（建议使用 USB 3.0；Windows 若提示未识别设备请先安装高通 / Android Fastboot 驱动）。
-4. 运行刷机脚本：
-   - **Windows**：双击 `flash_windows.bat`。
-   - **Linux / macOS**：在解压目录终端执行 `chmod +x flash_linux.sh && ./flash_linux.sh`（需已安装 `fastboot` 与 `zstd`）。
-5. 脚本询问 `Wipe data ... [y/N]` 时：
-   - **首次刷入 / 从其他系统切换**：输入 `y` 并回车（擦除 `metadata` 与 `userdata`）。
-   - **保留数据升级**：直接回车（默认 `N`）。
-6. 等待 `super.img` 刷写完成后手机会自动重启。
-
-### English Steps
-1. Download the Fastboot ZIP, verify `.sha256`, and extract it to a **short ASCII path** (e.g., `C:\m2392_hyperos4\`). Ensure at least **15 GB** of free disk space (for decompressing `super.img.zst`).
-2. Power off your phone, then hold **Vol- + Power** (or run `adb reboot bootloader`) to enter **Bootloader Fastboot mode** (⚠️ NEVER enter `fastbootd`).
-3. Connect the phone via USB (USB 3.0 recommended; install Android/Qualcomm Fastboot drivers on Windows if needed).
-4. Run the flash script:
-   - **Windows**: Double-click `flash_windows.bat`.
-   - **Linux / macOS**: Run `chmod +x flash_linux.sh && ./flash_linux.sh` (requires `fastboot` and `zstd` in `PATH`).
-5. When prompted `Wipe data ... [y/N]`:
-   - **Clean install / switching ROMs**: Type `y` and press Enter (erases `metadata` and `userdata`).
-   - **Dirty upgrade**: Press Enter (`N`).
-6. Wait for `super.img` flashing to finish; the device will reboot automatically.
+1. **带 Skyward Recovery 的一体线刷包**（`*-Fastboot-SkywardRec.zip`）
+   - 适合**首次刷机**、**电脑一键刷入**或希望一次同时装好系统与 Skyward Recovery 的用户。
+   - 自动刷写：`vbmeta_a`、`vbmeta_system_a`、`boot_a`、`dtbo_a`、`vendor_boot_a`、`init_boot_a`、`recovery_a`（Skyward Recovery）及 `super`。
+2. **卡刷包**（`*-Recovery.zip`）
+   - 适合**已刷入 Skyward Recovery 或 OrangeFox Recovery** 的用户直接在手机端卡刷升级或重装。
+   - 自动刷写 Slot A 启动/内核镜像与 `super`，激活 Slot A，并保留当前第三方 Recovery。
+3. **Skyward Recovery 单独包**（`Skyward-Recovery-0.5.1-m2392-lhf1a-Fastboot.zip` 与独立镜像 `.img`）
+   - 适合**单独安装或更新 Skyward Recovery** 的用户。
+   - 同时兼容 **官方 Flyme 12（5.15 内核）** 与 **Linux 6.18 内核**，解锁 Bootloader 后即可刷入使用。
 
 ---
 
-## Post-Flash Notes / 刷机后说明
+## 三、方法一：Bootloader 线刷完整包（自带 Skyward Recovery，推荐）
 
-- **Root & SUSFS**: BakaSU Manager is pre-installed. Open it after setup to verify Root / SUSFS v2.4.0 status and grant permissions.
-- **USB Debugging (`prod` build)**: Unauthenticated early ADB is disabled in `prod` builds. Enable Developer Options (`Settings -> My device -> Detailed info and specs -> tap OS version` / `设置 -> 我的设备 -> 全部参数与信息 -> 连续点击 OS 版本`) to toggle USB debugging when needed.
+1. 下载带 Recovery 的线刷包（`*-Fastboot-SkywardRec.zip`）及 `.sha256` 校验文件，核对 SHA-256 一致。
+2. 将压缩包完整解压到**纯英文短路径**（例如 `C:\m2392_hyperos4\`），确保所在磁盘至少有 **15 GB** 可用空间（脚本会自动解压 `super.img.zst`）。
+3. 手机关机后按住 **音量下 + 电源键**（或电脑执行 `adb reboot bootloader`）进入 **Bootloader Fastboot 模式**（再次提醒：切勿进入 `fastbootd`）。
+4. 使用数据线连接电脑（优先使用主板后置 USB 接口；Windows 若设备管理器显示黄色感叹号，请先安装 Android / 高通 Fastboot 驱动）。
+5. 运行对应系统的刷机脚本：
+   - **Windows**：双击运行 `flash_windows.bat`。
+   - **Linux / macOS**：在解压目录打开终端执行：
+     ```bash
+     chmod +x flash_linux.sh && ./flash_linux.sh
+     ```
+     （需提前安装 `fastboot` 与 `zstd`）。
+6. 脚本询问「是否清除用户数据 `[y/N]`」时：
+   - **首次刷入 / 从 Flyme 或其他系统切换**：输入 `y` 并回车；
+   - **从旧版 HyperOS 4 同源升级**：直接回车（默认 `N`，保留数据）。
+7. 等待 `recovery_a` 与 `super.img` 全部刷写完毕，手机会自动重启；首次开机约需 1～3 分钟，请耐心等待。
+
+---
+
+## 四、方法二：使用 Skyward Recovery / OrangeFox Recovery 卡刷
+
+1. 下载卡刷包（`*-Recovery.zip`）及 `.sha256` 校验文件，核对 SHA-256 一致。
+2. 手机关机后按住 **音量上 + 电源键**（或执行 `adb reboot recovery`）进入 **Skyward Recovery** 或 **OrangeFox Recovery**。
+   - 在 Skyward Recovery 中：如已设置锁屏密码，可在「解密」页输入密码/PIN 解密内置存储（解密后文件位于「**高级 → 文件管理**」）；也可直接使用 U 盘或电脑 `adb sideload`。
+3. 将卡刷包拷贝到手机内置存储或 U 盘（Skyward Recovery 已支持 MTP 直传）。
+4. 在 Recovery 中选择卡刷包刷入：
+   - **Skyward Recovery**：点击「安装」→ 选择卡刷包（确认关闭「验证签名」）→ 滑动确认刷入；
+   - **OrangeFox Recovery**：选中卡刷包 → 滑动刷入。
+5. **首次刷入或跨系统刷入**：刷完后务必执行格式化 Data：
+   - **Skyward Recovery**：返回主页 → 点击「清除」→ 格式化数据分区；
+   - **OrangeFox Recovery**：点击「清除（Wipe）」→「格式化 Data 分区（Format Data）」→ 输入 `yes` 确认。
+   - **同源升级**可直接跳过此步。
+6. 点击「重启 → 系统」，等待首次开机完成。
+
+---
+
+## 五、方法三：单独刷入 Skyward Recovery
+
+### 方式 A：通过 Bootloader 线刷独立包
+1. 下载并解压 `Skyward-Recovery-0.5.1-m2392-lhf1a-Fastboot.zip` 到纯英文短路径（例如 `C:\m2392_rec\`）。
+2. 手机进入 **Bootloader Fastboot 模式**（音量下 + 电源键）并连接电脑。
+3. Windows 双击 `flash_recovery_windows.bat`（Linux / macOS 运行 `./flash_recovery_linux.sh`）。
+4. 脚本写入 `recovery_a` 后会询问是否直接重启进入 Recovery，建议输入 `Y` 直接进入一次 Skyward Recovery 验证（尤其在官方 Flyme 12 系统下，先直接进一次 Rec 可避免被官方系统自动还原）。
+
+### 方式 B：在已有第三方 Recovery 中直接刷入 `.img`
+- 将 `Skyward-Recovery-0.5.1-m2392-lhf1a.img` 拷入手机，在 Recovery 中选择安装镜像并写入 **Recovery（`recovery_a`）** 分区，刷完后重启到 Recovery 即可。
+
+---
+
+## 六、刷机后使用说明
+
+- **Root 与 SUSFS**：系统已内置 BakaSU + SUSFS v2.4.0 Inline Hook 并预装 BakaSU 管理器，开机后打开管理器即可查看状态与授权。
+- **Skyward Recovery 常用入口**：
+  - 解密后浏览本机文件：**主页 → 高级 → 文件管理**（或在主页搜索框输入「文件」）；
+  - 查看本机与内核信息：**主页顶部设备卡片（关于本机）→ 全部参数与信息**。
+- **USB 调试（生产版 `prod`）**：默认关闭未认证早期 ADB。如需使用 ADB，请进入「设置 → 我的设备 → 全部参数与信息」，连续点击 **OS 版本** 开启开发者选项后再打开 USB 调试。
+- **FlymePay / 屏下指纹**：本版已集成 FlymePay NFC 闪付（含双击电源键快捷唤起）及屏下光学指纹亮度补偿压暗层与 HBM 时序同步优化。
