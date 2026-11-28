@@ -196,6 +196,7 @@ rm -rf \
   "$PRODUCT/app/MITSMClient" \
   "$PRODUCT/app/UPTsmService" \
   "$PRODUCT/app/MINextpay" \
+  "$PRODUCT/app/SoterService" \
   "$PRODUCT/etc/permissions/cn.google.services.xml" \
   "$PRODUCT/etc/device_features/haotian.xml" \
   "$PRODUCT/etc/displayconfig/display_id_4630946654109872275.xml" \
@@ -539,6 +540,7 @@ python3 "$FLYME_WALLET_DIR/patch_secure_element.py" \
   "$SYS/app/SecureElement"
 python3 "$FLYME_WALLET_DIR/patch_nqnfcnci.py" "$SYS/app/NQNfcNci"
 
+
 # Remove unused vui_dmgr_client (no qsap_voiceui daemon on m2392; libar-pal dlopens it
 # optionally and stops the 2s /dev/socket/vuidmgr reconnect error loop when absent)
 rm -f "$VENDOR/lib/libvui_dmgr_client.so" "$VENDOR/lib64/libvui_dmgr_client.so"
@@ -742,6 +744,50 @@ if ! grep -q 'vendor\\\.xiaomi\\\.hardware\\\.micharge-service' "$VENDOR/etc/sel
   printf '/(vendor|system/vendor)/bin/hw/vendor\\.xiaomi\\.hardware\\.micharge-service      u:object_r:hal_health_default_exec:s0\n' >> "$VENDOR/etc/selinux/vendor_file_contexts"
 fi
 
+# Install Meizu 20 Inf (SenseTime stapp64 + Front Camera "1") AIDL IFace V3 HAL Bridge
+if [ ! -x "$DEV_DIR/face_bridge/vendor.meizu.face_bridge" ] || \
+   [ "$DEV_DIR/face_bridge/vendor_meizu_face_bridge.cpp" -nt "$DEV_DIR/face_bridge/vendor.meizu.face_bridge" ]; then
+  bash "$DEV_DIR/face_bridge/build.sh"
+fi
+cp -f "$DEV_DIR/face_bridge/vendor.meizu.face_bridge" \
+      "$VENDOR/bin/hw/vendor.meizu.face_bridge"
+chmod 0755 "$VENDOR/bin/hw/vendor.meizu.face_bridge"
+
+mkdir -p "$VENDOR/etc/permissions"
+cat > "$VENDOR/etc/permissions/android.hardware.biometrics.face.xml" <<'XMLEOF'
+<?xml version="1.0" encoding="utf-8"?>
+<permissions>
+    <feature name="android.hardware.biometrics.face" />
+</permissions>
+XMLEOF
+chmod 0644 "$VENDOR/etc/permissions/android.hardware.biometrics.face.xml"
+
+cat > "$VENDOR/etc/init/vendor.meizu.face_bridge.rc" <<'RCEOF'
+service vendor.meizu.face_bridge /vendor/bin/hw/vendor.meizu.face_bridge
+    class late_start
+    user system
+    group system camera
+    task_profiles ProcessCapacityHigh
+    interface aidl android.hardware.biometrics.face.IFace/default
+RCEOF
+chmod 0644 "$VENDOR/etc/init/vendor.meizu.face_bridge.rc"
+
+rm -f "$VENDOR/etc/vintf/manifest/manifest_xingji_face_default.xml"
+cat > "$VENDOR/etc/vintf/manifest/android.hardware.biometrics.face.xml" <<'XMLEOF'
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.biometrics.face</name>
+        <version>3</version>
+        <fqname>IFace/default</fqname>
+    </hal>
+</manifest>
+XMLEOF
+chmod 0644 "$VENDOR/etc/vintf/manifest/android.hardware.biometrics.face.xml"
+
+if ! grep -q 'vendor\\\.meizu\\\.face_bridge' "$VENDOR/etc/selinux/vendor_file_contexts"; then
+  printf '/(vendor|system/vendor)/bin/hw/vendor\\.meizu\\.face_bridge      u:object_r:vendor_biometricsface_exec:s0\n' >> "$VENDOR/etc/selinux/vendor_file_contexts"
+fi
+
 # Patch system_ext/framework/miui-services.jar: embed 0%-CPU POLLPRI MeizuFodSpotlight
 # inside system_server and map Goodix GW9628 vendor codes (6,2)/(6,3) for MiuiGxzwIconView
 python3 "$DEV_DIR/fod_spotlight/patch_miui_services.py" \
@@ -941,6 +987,26 @@ rules = [
     # for SM8550 Hexagon V73 QNN HTP inference (depth wallpaper segmentation, OCR, etc.)
     '(typeattributeset vendor_hal_dspmanager_client (priv_app_33_0 platform_app_33_0))',
     '(typeattributeset mlstrustedsubject (vendor_dspservice))',
+    # Meizu 20 INFINITY AIDL IFace V3 bridge (vendor.meizu.face_bridge in vendor_biometricsface domain)
+    '(allow vendor_biometricsface servicemanager_33_0 (binder (call transfer)))',
+    '(allow servicemanager_33_0 vendor_biometricsface (dir (search)))',
+    '(allow servicemanager_33_0 vendor_biometricsface (file (read open)))',
+    '(allow servicemanager_33_0 vendor_biometricsface (process (getattr)))',
+    '(allow vendor_biometricsface self (binder (call transfer)))',
+    '(allow vendor_biometricsface dmabuf_heap_device_33_0 (dir (ioctl read getattr lock open watch watch_reads search)))',
+    '(allow vendor_biometricsface vendor_dmabuf_qseecom_heap_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))',
+    '(allow vendor_biometricsface vendor_dmabuf_qseecom_ta_heap_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))',
+    '(allow vendor_biometricsface dmabuf_system_heap_device_33_0 (chr_file (ioctl read getattr lock map open watch watch_reads)))',
+    '(allow vendor_biometricsface cameraserver_33_0 (binder (call transfer)))',
+    '(allow cameraserver_33_0 vendor_biometricsface (binder (call transfer)))',
+    '(allow vendor_biometricsface cameraserver_33_0 (fd (use)))',
+    '(allow cameraserver_33_0 vendor_biometricsface (fd (use)))',
+    '(allow vendor_biometricsface surfaceflinger_33_0 (fd (use)))',
+    '(allow surfaceflinger_33_0 vendor_biometricsface (fd (use)))',
+    '(allow vendor_biometricsface hal_graphics_allocator_default (fd (use)))',
+    '(allow vendor_biometricsface gpu_device_33_0 (chr_file (ioctl read write getattr lock append map open watch watch_reads)))',
+    '(allow vendor_biometricsface vendor_hal_perf_hwservice (hwservice_manager (find)))',
+    '(allow vendor_biometricsface vendor_hal_perf_default (binder (call transfer)))',
 ]
 with open(cil_path, "r", encoding="utf-8") as f:
     existing = f.read()
@@ -959,7 +1025,8 @@ PYEOF
 # - iorapd (requires Xiaomi OOT /dev/iorap_dev absent on mainline 6.18)
 # - millet_monitor (requires Xiaomi OOT NETLINK_MILLET absent on mainline 6.18)
 # - nfc_hal_service (ST NFC HAL; m2392 uses NXP nqnfc_2_0_hal_service)
-python3 - "$VENDOR/etc/init/hw/init.qcom.rc" "$SYSEXT/etc/init/init.launch_boost.rc" "$SYSEXT/etc/init/init.milletmonitor.rc" "$VENDOR/etc/init/android.hardware.nfc@1.2-service-st.rc" <<'PYEOF'
+# - vendor.biomertics.face-hal-1-0-default (replaced by AIDL V3 vendor.meizu.face_bridge)
+python3 - "$VENDOR/etc/init/hw/init.qcom.rc" "$SYSEXT/etc/init/init.launch_boost.rc" "$SYSEXT/etc/init/init.milletmonitor.rc" "$VENDOR/etc/init/android.hardware.nfc@1.2-service-st.rc" "$VENDOR/etc/init/vendor.xingji.hardware.biometrics.face@1.0-service.rc" <<'PYEOF'
 import sys
 
 def disable_service(path, svc_name):
@@ -1004,6 +1071,7 @@ disable_service(sys.argv[1], "vendor.qrtr-ns")
 disable_service(sys.argv[2], "iorapd")
 disable_service(sys.argv[3], "millet_monitor")
 disable_service(sys.argv[4], "nfc_hal_service")
+disable_service(sys.argv[5], "vendor.biomertics.face-hal-1-0-default")
 PYEOF
 
 # Performance & power userspace fixes (MGLRU, bwmon sample_ms, CPU hwmin floors, UFS I/O scheduler, ZRAM double-init, perfboostsconfig FPS mapping):
@@ -1348,6 +1416,9 @@ python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/vintf/manifest/vendor.meizu.f
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "bin/hw/vendor.xiaomi.hardware.micharge-service" hal_health_default_exec 0755
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/init/vendor.xiaomi.hardware.micharge-service.rc" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/vintf/manifest/vendor.xiaomi.hardware.micharge.xml" vendor_configs_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "bin/hw/vendor.meizu.face_bridge" vendor_biometricsface_exec 0755
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/init/vendor.meizu.face_bridge.rc" vendor_configs_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/vintf/manifest/android.hardware.biometrics.face.xml" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/libmeizu_cam_prop.so" vendor_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/hw/sensors.m2392_xiaomi.so" vendor_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/sensors/hals.conf" vendor_configs_file 0644
