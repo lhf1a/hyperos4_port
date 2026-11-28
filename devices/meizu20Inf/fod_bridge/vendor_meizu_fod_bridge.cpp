@@ -132,7 +132,9 @@ static const uint16_t kKeyMeizuFod = 0x272; // 626 from goodix_meizu.c
 static const int32_t kPanelWakeTimeoutMs = 800;
 static const int32_t kPanelWakePollMs    = 15;
 static const int32_t kPostWakeFrameMs    = 45;
-static const int32_t kHbmSettleNormalMs  = 45;
+static const int32_t kPreHbmDimWaitMs    = 24;
+static const int32_t kPostHbmOffWaitMs   = 20;
+static const int32_t kHbmSettleNormalMs  = 35;
 static const int32_t kHbmSettleAodMs     = 180;
 static const int32_t kPressWatchdogMs    = 3000;
 
@@ -462,6 +464,11 @@ static void fodCleanupCaptureLocked(void) {
         writeSysfsStr(kPathHbm, "0");
     }
     if (clearPress) {
+        if (clearHbm) {
+            // Allow NT37290 panel DBV to step back down on the next TE boundary
+            // before hiding MeizuFodSpotlight's dim layer (prevents release flash).
+            usleep(kPostHbmOffWaitMs * 1000);
+        }
         writeSysfsStr(kPathOfpPress, "0");
     }
 
@@ -529,8 +536,17 @@ static void *fodWorkerThread(void *) {
                 fodCleanupCaptureLocked();
                 continue;
             }
-            // Allow first composited frame with spotlight to scan out after panel enable
+            // Allow first composited frame with dim layer + spotlight to scan out after panel enable
             if (!fodWaitLocked(myGen, kPostWakeFrameMs)) {
+                fodCleanupCaptureLocked();
+                continue;
+            }
+            pthread_mutex_unlock(&gFod.lock);
+        } else {
+            // Allow MeizuFodSpotlight's full-screen dim layer + white spotlight to commit
+            // and scan out on HWC before Global HBM raises panel DBV (prevents press flash).
+            pthread_mutex_lock(&gFod.lock);
+            if (!fodWaitLocked(myGen, kPreHbmDimWaitMs)) {
                 fodCleanupCaptureLocked();
                 continue;
             }

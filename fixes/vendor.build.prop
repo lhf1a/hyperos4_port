@@ -12,7 +12,9 @@ ro.vendor.mi_sf.support_aidl_display_config=true
 ro.vendor.mi_sf.allow_fps_switch_in_doze=false
 ro.vendor.mi_sf.idle_fps_in_full_screen_aod=false
 ro.vendor.mi_sf.aod_mode_ddic_refresh_rate=60
-ro.vendor.localhbm.enable=false
+# Disable HyperOS MiuiGxzwOverlayView (stubbed 0.657 alpha darkens lockscreen & wastes 35 MiB);
+# MeizuFodSpotlight in system_server renders the exact brightness-compensated Global HBM dim layer.
+ro.vendor.localhbm.enable=true
 ro.vendor.hbm_backlight.enable=true
 ro.vendor.soft_backlight.enable=true
 ro.vendor.display.fod_monitor_default_fps=120
