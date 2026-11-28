@@ -4,6 +4,7 @@ import android.content.Context;
 import android.os.IBinder;
 import android.util.Log;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -113,6 +114,7 @@ public final class MeizuCompatHelper {
     }
 
     public static void registerDeviceStateService(Context context) {
+        allowFlymeWalletDeviceIdentifiers();
         try {
             MeizuDeviceStateService svc = new MeizuDeviceStateService(context);
             Class<?> sm = Class.forName("android.os.ServiceManager");
@@ -121,6 +123,29 @@ public final class MeizuCompatHelper {
             Log.i(TAG, "Registered authentic " + MeizuDeviceStateService.SERVICE_NAME + " service");
         } catch (Throwable t) {
             Log.e(TAG, "Failed to register " + MeizuDeviceStateService.SERVICE_NAME + " service", t);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void allowFlymeWalletDeviceIdentifiers() {
+        try {
+            Class<?> cls = Class.forName(
+                "com.android.server.pm.permission.MiPermissionManagerServiceImpl"
+            );
+            Field f = cls.getDeclaredField("sAllowedList");
+            f.setAccessible(true);
+            Object val = f.get(null);
+            if (val instanceof Set) {
+                Set<String> allowed = (Set<String>) val;
+                allowed.add("com.meizu.mznfcpay");
+                allowed.add("com.unionpay.tsmservice");
+                allowed.add("com.flyme.smartcard");
+                allowed.add("com.meizu.account");
+                allowed.add("com.meizu.account.pay");
+                Log.i(TAG, "Whitelisted Flyme Wallet packages in MiPermissionManagerServiceImpl");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to whitelist Flyme Wallet device identifiers: " + t);
         }
     }
 

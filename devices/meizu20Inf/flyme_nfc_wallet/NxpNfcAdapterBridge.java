@@ -1,10 +1,12 @@
 package com.meizu.nfc.compat;
 
+import android.content.ComponentName;
 import android.content.Context;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.provider.Settings;
 import android.util.Log;
 
 import java.lang.reflect.Field;
@@ -60,7 +62,60 @@ public final class NxpNfcAdapterBridge extends Binder {
     private static final int TX_GET_DEFAULT_AID_ROUTE_LOC_MZ = 0x21;
     private static final int TX_CHANGE_RF_PARAMS = 0x22;
 
+    private static final String FLYME_ESE_PKG = "com.meizu.mznfcpay";
+    private static final String FLYME_ESE_CLS = "com.meizu.payment.PaymentServiceSMX";
+    private static final String FLYME_ESE_FLAT = FLYME_ESE_PKG + "/" + FLYME_ESE_CLS;
+    private static final String XIAOMI_ESE_PKG = "com.android.nfc";
+    private static final String XIAOMI_ESE_CLS = "com.android.nfc.cardemulation.ESEWalletDummyService";
+
     private static volatile NxpNfcAdapterBridge sInstance;
+
+    /**
+     * Used by patched HyperOS CardEmulationManager (WALLET_FUSION) so FlymePay's
+     * eSE off-host payment service is recognized as an eSE wallet (ROUTE_ID_SMX = 1)
+     * instead of being forced to Host/HCE (ROUTE_ID_HOST = 0).
+     */
+    public static boolean isEseWalletComponent(ComponentName cn) {
+        if (cn == null) {
+            return false;
+        }
+        String pkg = cn.getPackageName();
+        String cls = cn.getClassName();
+        if (XIAOMI_ESE_PKG.equals(pkg) && XIAOMI_ESE_CLS.equals(cls)) {
+            return true;
+        }
+        return FLYME_ESE_PKG.equals(pkg) && FLYME_ESE_CLS.equals(cls);
+    }
+
+    /**
+     * Used by patched NfcService$MiNfcAdapterService.setSeRouting(int):
+     * HyperOS Settings (MiuiNfcPayPreferenceController.onResume) assumes only
+     * ESEWalletDummyService uses eSE and calls setSeRouting(0) whenever any other
+     * default payment component is selected. Keep SE routing on eSE (1) when
+     * FlymePay's off-host PaymentServiceSMX is the active default payment app.
+     */
+    public static int normalizeSeRoute(Object nfcService, int seNum) {
+        if (seNum != 0 || nfcService == null) {
+            return seNum;
+        }
+        try {
+            Field fCtx = findField(nfcService.getClass(), "mContext");
+            Object ctxObj = (fCtx != null) ? fCtx.get(nfcService) : null;
+            if (ctxObj instanceof Context) {
+                String defComp = Settings.Secure.getString(
+                    ((Context) ctxObj).getContentResolver(),
+                    "nfc_payment_default_component"
+                );
+                if (FLYME_ESE_FLAT.equals(defComp)) {
+                    Log.i(TAG, "Keeping SE route on eSE (1) for default FlymePay wallet");
+                    return 1;
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "normalizeSeRoute failed: " + t);
+        }
+        return seNum;
+    }
 
     private final Object mNfcService;
     private volatile Field fContext;
@@ -659,7 +714,18 @@ public final class NxpNfcAdapterBridge extends Binder {
 
     private void handleSetListenTechMask(int mask, int enableOverride) {
         Object mi = getMiNfcAdapter();
-        int listenBits = (enableOverride == 0) ? 0x07 : (mask & 0x07);
+        int listenBits;
+        if (enableOverride == 0) {
+            listenBits = 0x07;
+        } else {
+            // Flyme setTypeABFMask bit layout (com.meizu.mznfcpay.nfc.c0):
+            //   bit 2 (0x04) = Type A, bit 1 (0x02) = Type B, bit 0 (0x01) = Type F.
+            // Android / HyperOS NfcAdapter.FLAG_LISTEN_NFC_PASSIVE_* layout:
+            //   bit 0 (0x01) = Type A, bit 1 (0x02) = Type B, bit 2 (0x04) = Type F.
+            listenBits = (((mask & 0x04) != 0) ? 0x01 : 0)
+                       | (((mask & 0x02) != 0) ? 0x02 : 0)
+                       | (((mask & 0x01) != 0) ? 0x04 : 0);
+        }
         if (mi != null) {
             invoke(mi, "setDiscoveryTech", new Class<?>[]{int.class, int.class}, 1, listenBits);
             return;

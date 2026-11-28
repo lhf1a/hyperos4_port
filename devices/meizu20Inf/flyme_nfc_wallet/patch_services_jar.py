@@ -217,6 +217,7 @@ def main() -> None:
         os.path.join(script_dir, "FlymeFeature.java"),
         os.path.join(script_dir, "IDeviceStateService.java"),
         os.path.join(script_dir, "DeviceStateManager.java"),
+        os.path.join(script_dir, "MzTelephonyManager.java"),
     ]
     helper_srcs = [
         os.path.join(script_dir, "MeizuCompatHelper.java"),

@@ -540,6 +540,37 @@ python3 "$FLYME_WALLET_DIR/patch_secure_element.py" \
   "$SYS/app/SecureElement"
 python3 "$FLYME_WALLET_DIR/patch_nqnfcnci.py" "$SYS/app/NQNfcNci"
 
+# HyperOS 4 NQNfcNci (AOSP/MW15 libsn100nfc_nci_jni) uses raw NCI 2.0 NFCEE IDs
+# directly (SN220 eSE = 0xC0), whereas stock Meizu vendor libnfc-*.conf files use
+# legacy logical eSE ID 0x01. Update eSE route entries to 0xC0 so AID/ISO-DEP/Tech A/B/F
+# route to hardware eSE (0xC0) instead of falling back to Host/DH (0x00).
+python3 - "$VENDOR/etc" <<'PYEOF'
+import os, sys
+etc_dir = sys.argv[1]
+repls = [
+    ("DEFAULT_AID_ROUTE=0x01", "DEFAULT_AID_ROUTE=0xC0"),
+    ("DEFAULT_ISODEP_ROUTE=0x01", "DEFAULT_ISODEP_ROUTE=0xC0"),
+    ("DEFAULT_MIFARE_CLT_ROUTE=0x01", "DEFAULT_MIFARE_CLT_ROUTE=0xC0"),
+    ("DEFAULT_FELICA_CLT_ROUTE=0x01", "DEFAULT_FELICA_CLT_ROUTE=0xC0"),
+    ("DEFAULT_OFFHOST_ROUTE=0x01", "DEFAULT_OFFHOST_ROUTE=0xC0"),
+    ("OFFHOST_ROUTE_ESE={01}", "OFFHOST_ROUTE_ESE={C0}"),
+]
+for fn in sorted(os.listdir(etc_dir)):
+    if not (fn.startswith("libnfc-") and fn.endswith(".conf")):
+        continue
+    p = os.path.join(etc_dir, fn)
+    with open(p, "r", encoding="utf-8", errors="ignore") as f:
+        txt = f.read()
+    changed = False
+    for old, new in repls:
+        if old in txt:
+            txt = txt.replace(old, new)
+            changed = True
+    if changed:
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(txt)
+        print(f"Patched eSE route 0x01 -> 0xC0 in {p}")
+PYEOF
 
 # Remove unused vui_dmgr_client (no qsap_voiceui daemon on m2392; libar-pal dlopens it
 # optionally and stops the 2s /dev/socket/vuidmgr reconnect error loop when absent)

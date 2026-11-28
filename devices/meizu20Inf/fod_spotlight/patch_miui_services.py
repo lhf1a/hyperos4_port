@@ -181,6 +181,91 @@ def patch_stub_smali(smali_path: str) -> None:
         f.write(text)
 
 
+def patch_shortcut_actions_smali(smali_path: str) -> None:
+    """Route HyperOS double-click power wallet shortcuts ('launch_QAW_wallet' and
+    'mi_pay') to FlymePay's quick-pay swipe screen (com.meizu.mznfcpay.SHOW_PAY_PAGE_ACTION)."""
+    with open(smali_path, "r", encoding="utf-8") as f:
+        text = f.read()
+
+    # 1. Redirect launchMiPay() from com.miui.tsmclient -> com.meizu.mznfcpay
+    mipay_anchor = (
+        "    const-string v2, \"com.miui.intent.action.DOUBLE_CLICK\"\n"
+        "\n"
+        "    invoke-virtual {v1, v2}, Landroid/content/Intent;->setAction(Ljava/lang/String;)Landroid/content/Intent;\n"
+        "\n"
+        "    .line 1600\n"
+        "    const-string v2, \"event_source\"\n"
+        "\n"
+        "    invoke-virtual {v1, v2, v0}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;\n"
+        "\n"
+        "    .line 1601\n"
+        "    const-string v2, \"com.miui.tsmclient\"\n"
+        "\n"
+        "    invoke-virtual {v1, v2}, Landroid/content/Intent;->setPackage(Ljava/lang/String;)Landroid/content/Intent;"
+    )
+    mipay_repl = (
+        "    const-string v2, \"com.meizu.mznfcpay.SHOW_PAY_PAGE_ACTION\"\n"
+        "\n"
+        "    invoke-virtual {v1, v2}, Landroid/content/Intent;->setAction(Ljava/lang/String;)Landroid/content/Intent;\n"
+        "\n"
+        "    .line 1600\n"
+        "    const-string v2, \"event_source\"\n"
+        "\n"
+        "    invoke-virtual {v1, v2, v0}, Landroid/content/Intent;->putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;\n"
+        "\n"
+        "    .line 1601\n"
+        "    const-string v2, \"com.meizu.mznfcpay\"\n"
+        "\n"
+        "    invoke-virtual {v1, v2}, Landroid/content/Intent;->setPackage(Ljava/lang/String;)Landroid/content/Intent;"
+    )
+    assert text.count(mipay_anchor) == 1, (
+        f"Expected 1 launchMiPay intent anchor in ShortCutActionsUtils.smali, found {text.count(mipay_anchor)}"
+    )
+    text = text.replace(mipay_anchor, mipay_repl, 1)
+
+    # 2. In launchDefaultWallet() ('launch_QAW_wallet'), when no QAW service is
+    #    installed, fall back to launchMiPay("double_click_power_key") (FlymePay)
+    #    before showing the unsupported toast.
+    qaw_anchor = (
+        "    .line 2205\n"
+        "    sget v3, Landroid/miui/R$string;->double_tap_power_wallet_not_supported:I\n"
+        "\n"
+        "    invoke-direct {p0, v3, v0}, Lcom/miui/server/input/util/ShortCutActionsUtils;->showWalletToast(II)V\n"
+        "\n"
+        "    .line 2206\n"
+        "    return v1"
+    )
+    qaw_repl = (
+        "    const-string v3, \"double_click_power_key\"\n"
+        "\n"
+        "    invoke-direct {p0, v3}, Lcom/miui/server/input/util/ShortCutActionsUtils;->launchMiPay(Ljava/lang/String;)Z\n"
+        "\n"
+        "    move-result v3\n"
+        "\n"
+        "    if-eqz v3, :cond_qaw_unavail_toast\n"
+        "\n"
+        "    const/4 v1, 0x1\n"
+        "\n"
+        "    return v1\n"
+        "\n"
+        "    :cond_qaw_unavail_toast\n"
+        "    .line 2205\n"
+        "    sget v3, Landroid/miui/R$string;->double_tap_power_wallet_not_supported:I\n"
+        "\n"
+        "    invoke-direct {p0, v3, v0}, Lcom/miui/server/input/util/ShortCutActionsUtils;->showWalletToast(II)V\n"
+        "\n"
+        "    .line 2206\n"
+        "    return v1"
+    )
+    assert text.count(qaw_anchor) == 1, (
+        f"Expected 1 launchDefaultWallet fallback anchor in ShortCutActionsUtils.smali, found {text.count(qaw_anchor)}"
+    )
+    text = text.replace(qaw_anchor, qaw_repl, 1)
+
+    with open(smali_path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
 def main() -> None:
     if len(sys.argv) != 3:
         raise SystemExit(f"Usage: {sys.argv[0]} <MeizuFodSpotlight.java> <system_ext_dir>")
@@ -212,14 +297,20 @@ def main() -> None:
         spot_dex = os.path.join(dex_dir, "classes.dex")
         assert os.path.isfile(spot_dex), "d8 failed to produce classes.dex"
 
-        # Step 2: Disassemble classes.dex from miui-services.jar, patch FingerprintServiceStubImpl, reassemble
+        # Step 2: Disassemble classes.dex & classes2.dex from miui-services.jar, patch, reassemble
         orig_dex = os.path.join(tmp, "orig_classes.dex")
+        orig_dex2 = os.path.join(tmp, "orig_classes2.dex")
         with zipfile.ZipFile(jar_path, "r") as zin:
             with open(orig_dex, "wb") as f:
                 f.write(zin.read("classes.dex"))
+            with open(orig_dex2, "wb") as f:
+                f.write(zin.read("classes2.dex"))
         api = dex_api_level(orig_dex)
+        api2 = dex_api_level(orig_dex2)
         smali_dir = os.path.join(tmp, "smali")
+        smali_dir2 = os.path.join(tmp, "smali2")
         subprocess.check_call(["baksmali", "d", "-a", str(api), orig_dex, "-o", smali_dir])
+        subprocess.check_call(["baksmali", "d", "-a", str(api2), orig_dex2, "-o", smali_dir2])
 
         stub_smali = os.path.join(
             smali_dir,
@@ -227,15 +318,23 @@ def main() -> None:
         )
         patch_stub_smali(stub_smali)
 
+        shortcut_smali = os.path.join(
+            smali_dir2,
+            "com/miui/server/input/util/ShortCutActionsUtils.smali",
+        )
+        patch_shortcut_actions_smali(shortcut_smali)
+
         patched_dex = os.path.join(tmp, "patched_classes.dex")
+        patched_dex2 = os.path.join(tmp, "patched_classes2.dex")
         subprocess.check_call(["smali", "a", "-a", str(api), smali_dir, "-o", patched_dex])
+        subprocess.check_call(["smali", "a", "-a", str(api2), smali_dir2, "-o", patched_dex2])
 
         # Step 3: Repack miui-services.jar (ZIP_STORED for all .dex entries, zipaligned to 4 bytes)
         raw_jar = os.path.join(tmp, "miui-services.raw.jar")
         aligned_jar = os.path.join(tmp, "miui-services.aligned.jar")
         with zipfile.ZipFile(jar_path, "r") as zin, zipfile.ZipFile(raw_jar, "w") as zout:
             for item in zin.infolist():
-                if item.filename in ("classes.dex", "classes3.dex"):
+                if item.filename in ("classes.dex", "classes2.dex", "classes3.dex"):
                     continue
                 data = zin.read(item.filename)
                 zi = zipfile.ZipInfo(item.filename, date_time=(2009, 1, 1, 0, 0, 0))
@@ -243,7 +342,11 @@ def main() -> None:
                     zipfile.ZIP_STORED if item.filename.endswith(".dex") else zipfile.ZIP_DEFLATED
                 )
                 zout.writestr(zi, data)
-            for dex_name, dex_file in (("classes.dex", patched_dex), ("classes3.dex", spot_dex)):
+            for dex_name, dex_file in (
+                ("classes.dex", patched_dex),
+                ("classes2.dex", patched_dex2),
+                ("classes3.dex", spot_dex),
+            ):
                 zi = zipfile.ZipInfo(dex_name, date_time=(2009, 1, 1, 0, 0, 0))
                 zi.compress_type = zipfile.ZIP_STORED
                 with open(dex_file, "rb") as f:
