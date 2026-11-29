@@ -13,6 +13,7 @@ downloads/
 *.idsig
 *.jks
 devices/meizu20Inf/biometric_overlay/build/
+devices/meizu20Inf/display_overlay/build/
 devices/meizu20Inf/finddevice_stub/build/
 devices/meizu20Inf/camera_parallel_stub/build/
 devices/meizu20Inf/camera_prop_shim/*.so

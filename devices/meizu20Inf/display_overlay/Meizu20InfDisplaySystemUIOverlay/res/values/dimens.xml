@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Physical punch-hole vertical center at 1368x3192 (Flyme cutout circle center y=65px) -->
+    <dimen name="cut_out_center_y">65px</dimen>
+    <!-- Status bar content vertical padding: band [14, 116] inside 126px status bar -> center = 65px -->
+    <dimen name="status_bar_padding_top">14px</dimen>
+    <dimen name="status_bar_padding_bottom">10px</dimen>
+</resources>

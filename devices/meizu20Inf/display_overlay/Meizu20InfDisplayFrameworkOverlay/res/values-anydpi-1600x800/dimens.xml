@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="status_bar_height_default">84px</dimen>
+    <dimen name="status_bar_height_portrait">84px</dimen>
+    <dimen name="rounded_corner_radius">84px</dimen>
+    <dimen name="rounded_corner_radius_top">84px</dimen>
+    <dimen name="rounded_corner_radius_bottom">84px</dimen>
+</resources>

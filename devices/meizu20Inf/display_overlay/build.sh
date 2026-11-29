@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SDK_BT="/home/kanoyami/nte-ue-gradle/sdk/build-tools/35.0.1"
+AAPT2="$SDK_BT/aapt2"
+ZIPALIGN="$SDK_BT/zipalign"
+APKSIGNER="$SDK_BT/apksigner"
+ANDROID_JAR="/home/kanoyami/nte-ue-gradle/sdk/platforms/android-35/android.jar"
+KEYSTORE="$HERE/../biometric_overlay/overlay_testkey.jks"
+
+build_rro() {
+  local name="$1"
+  local src_dir="$HERE/$name"
+  local out_apk="$HERE/${name}.apk"
+  local build_dir="$HERE/build/$name"
+
+  rm -rf "$build_dir"
+  mkdir -p "$build_dir"
+
+  "$AAPT2" compile --dir "$src_dir/res" -o "$build_dir/res.zip"
+  "$AAPT2" link \
+    -I "$ANDROID_JAR" \
+    --manifest "$src_dir/AndroidManifest.xml" \
+    --min-sdk-version 33 \
+    --target-sdk-version 35 \
+    -o "$build_dir/unsigned.apk" \
+    "$build_dir/res.zip"
+  "$ZIPALIGN" -f -p 4 "$build_dir/unsigned.apk" "$build_dir/aligned.apk"
+  "$APKSIGNER" sign \
+    --ks "$KEYSTORE" \
+    --ks-key-alias overlay \
+    --ks-pass pass:android \
+    --key-pass pass:android \
+    --out "$out_apk" \
+    "$build_dir/aligned.apk"
+  rm -f "${out_apk}.idsig"
+  echo "Built $out_apk ($(stat -c%s "$out_apk") bytes)"
+}
+
+build_rro Meizu20InfDisplayFrameworkOverlay
+build_rro Meizu20InfDisplaySystemUIOverlay
+build_rro Meizu20InfDisplayPluginOverlay

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Lower minimum top margin from 3dp (11px) to 1.5dp (5px) so 34dp (119px)
+         HyperIsland centers on cut_out_center_y=65px (marginTop=6px, y=6..125px,
+         center 65.5px -> symmetric 22px/23px border around camera y=28..102px) -->
+    <dimen name="island_mini_y">1.5dp</dimen>
+</resources>

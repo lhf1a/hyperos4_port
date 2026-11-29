@@ -237,6 +237,24 @@ cp -f "$DEV_DIR/displayconfig/display_id_4630946425541686403.xml" \
 cp -f "$DEV_DIR/biometric_overlay/Meizu20InfBiometricOverlay.apk" \
       "$VENDOR/overlay/Meizu20InfBiometricOverlay.apk"
 
+# Align display cutout, status bar height/padding, and HyperIsland vertical center with
+# physical m2392 punch-hole camera (1368x3192 @ 560dpi: circle center y=65px, y=28..102px).
+# Placed in /product/overlay (highest partition precedence per partition_order.xml, priority=2000).
+mkdir -p "$PRODUCT/overlay"
+if [ ! -f "$DEV_DIR/display_overlay/Meizu20InfDisplayFrameworkOverlay.apk" ] || \
+   [ ! -f "$DEV_DIR/display_overlay/Meizu20InfDisplaySystemUIOverlay.apk" ] || \
+   [ ! -f "$DEV_DIR/display_overlay/Meizu20InfDisplayPluginOverlay.apk" ] || \
+   [ -n "$(find "$DEV_DIR/display_overlay/Meizu20InfDisplayFrameworkOverlay" \
+                "$DEV_DIR/display_overlay/Meizu20InfDisplaySystemUIOverlay" \
+                "$DEV_DIR/display_overlay/Meizu20InfDisplayPluginOverlay" \
+                -type f -newer "$DEV_DIR/display_overlay/Meizu20InfDisplayFrameworkOverlay.apk" 2>/dev/null)" ]; then
+  bash "$DEV_DIR/display_overlay/build.sh"
+fi
+for ovl in Meizu20InfDisplayFrameworkOverlay.apk Meizu20InfDisplaySystemUIOverlay.apk Meizu20InfDisplayPluginOverlay.apk; do
+  cp -f "$DEV_DIR/display_overlay/$ovl" "$PRODUCT/overlay/$ovl"
+  chmod 0644 "$PRODUCT/overlay/$ovl"
+done
+
 # Scope stock Meizu product identity (ro.product.manufacturer=meizu, etc.) strictly
 # inside vendor.qti.camera.provider-service_64 so ArcSoft 3SAT / SuperNight / HDR /
 # Bokeh HMAC license verification succeeds while global HyperOS Build.MANUFACTURER stays Xiaomi.
@@ -1441,6 +1459,9 @@ fi
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/displayconfig" vendor_configs_file 0755
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/displayconfig/display_port_131.xml" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "overlay/Meizu20InfBiometricOverlay.apk" vendor_overlay_file 0644
+for ovl in Meizu20InfDisplayFrameworkOverlay.apk Meizu20InfDisplaySystemUIOverlay.apk Meizu20InfDisplayPluginOverlay.apk; do
+  python3 "$EROFS_CFG" set "$WORK_BUILD" product "overlay/$ovl" system_file 0644
+done
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "bin/hw/vendor.meizu.fod_bridge" hal_fingerprint_default_exec 0755
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/init/vendor.meizu.fod_bridge.rc" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/vintf/manifest/vendor.meizu.fod_bridge.xml" vendor_configs_file 0644
