@@ -67,7 +67,8 @@ TOTAL_SZ=$((SYS_SZ + SYSEXT_SZ + PROD_SZ + VEND_SZ + ODM_SZ + VDLKM_SZ + SDLKM_S
 echo "Dynamic partitions total: $TOTAL_SZ / $super_group_size bytes"
 [ "$TOTAL_SZ" -lt "$super_group_size" ]
 
-RAW_SUPER="$HERE/work_build/super_raw.img"
+RAW_SUPER="$(dirname "$STAGE")/super_raw.img"
+mkdir -p "$(dirname "$RAW_SUPER")"
 rm -f "$RAW_SUPER"
 
 "$LPMAKE" \
