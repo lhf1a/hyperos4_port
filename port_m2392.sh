@@ -189,6 +189,26 @@ print("Verified system_ext manifest.xml (VNDK 33) and product compatibility_matr
 PYEOF
 
 echo "=== [4/8] Applying SM8550 cleanups, device_features.xml, and build.prop/property_contexts fixes ==="
+# QCRIL reads poweron_opt from its database. Apply the same migration to the
+# seed for clean installs and ship it for devices that keep /data/vendor/radio.
+QCRIL_DB_DIR="$VENDOR/etc/qcril_database"
+QCRIL_SMS_SQL="$QCRIL_DB_DIR/upgrade/config/13.0_config.sql"
+install -m 0644 "$FIXES/13.0_config.sql" "$QCRIL_SMS_SQL"
+python3 - "$QCRIL_DB_DIR/qcrilNr.db" "$QCRIL_SMS_SQL" <<'PYEOF'
+from pathlib import Path
+import sqlite3
+import sys
+
+with sqlite3.connect(Path(sys.argv[1]).resolve().as_uri() + "?mode=rw", uri=True) as db:
+    version = db.execute("SELECT def_val FROM qcril_properties_table WHERE property='qcrildb_version'").fetchone()
+    if version != ("12.0",):
+        raise SystemExit(f"Unexpected Flyme QCRIL database version: {version}")
+    db.executescript(Path(sys.argv[2]).read_text())
+    setting = db.execute("SELECT value FROM qcril_properties_table WHERE property='persist.vendor.radio.poweron_opt'").fetchone()
+    if setting != ("0",):
+        raise SystemExit("QCRIL SMS power optimization setting was not applied")
+PYEOF
+
 rm -rf \
   "$SYSEXT/priv-app/qcrilmsgtunnel" \
   "$PRODUCT/priv-app/MiuiCamera" \
