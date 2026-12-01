@@ -18,9 +18,12 @@ import android.util.Log;
 import android.view.Display;
 import android.view.Surface;
 import android.view.SurfaceControl;
+import java.io.BufferedReader;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
+import java.io.FileReader;
 import java.lang.reflect.Method;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -44,6 +47,8 @@ public final class MeizuFodSpotlight {
     private static final String TAG = "MeizuFodSpotlight";
     private static final String PRESS_PATH = "/sys/kernel/display_drivers/ofp_press_status";
     private static final String PANEL_PATH = "/sys/kernel/display_drivers/panel_status";
+    private static final String PANEL_INFO_PATH = "/sys/kernel/display_drivers/panel_info";
+    private static final String CMDLINE_PATH = "/proc/cmdline";
     private static final String BACKLIGHT_PATH =
             "/sys/class/backlight/panel0-backlight/brightness";
 
@@ -58,26 +63,50 @@ public final class MeizuFodSpotlight {
     private static final Rect FULL_DIM_CROP = new Rect(0, 0, 4096, 4096);
     private static final float[] BLACK_RGB = new float[] { 0.0f, 0.0f, 0.0f };
 
-    // NT37290_BOE 12-bit (0..4095) normalized brightness -> nits LUT
-    // (from devices/meizu20Inf/displayconfig/display_id_4630946425541686403.xml)
-    private static final float[] BRIGHTNESS_POINTS = new float[] {
-        0.000366256f, 0.000854597f, 0.001709402f, 0.004639805f, 0.005616606f,
-        0.013431013f, 0.028083028f, 0.052503053f, 0.076923077f, 0.101343101f,
-        0.135531136f, 0.184371184f, 0.247863248f, 0.330891331f, 0.379731380f,
-        0.443223443f, 0.492063492f, 0.499877900f, 0.671550672f, 0.842490842f,
+    // Stock Flyme 12.5.1 NT37290_BOE (non-PVT) 12-bit (0..4095) normalized brightness -> nits LUT
+    private static final float[] BRIGHTNESS_POINTS_STD = new float[] {
+        0.000854597f, 0.003663004f, 0.007326007f, 0.024420024f, 0.043956044f,
+        0.058608059f, 0.085470085f, 0.122100122f, 0.183150183f, 0.244200244f,
+        0.305250305f, 0.366300366f, 0.488400488f, 0.610500611f, 0.732600733f,
+        0.858363858f, 0.858608059f, 0.915750916f, 0.976800977f, 1.000000000f
+    };
+    private static final float[] NITS_POINTS_STD = new float[] {
+        2.0f, 3.98f, 5.84f, 16.2f, 30.87f,
+        40.2f, 60.13f, 85.2f, 123.7f, 164.5f,
+        200.7f, 243.5f, 326.7f, 402.2f, 489.0f,
+        580.4f, 585.5f, 831.0f, 1141.0f, 1273.0f
+    };
+    // DBV 0x0F46 (3910) on NT37290_BOE: linear interp (3750->831, 4000->1141) = 1029.4 nits
+    private static final double HBM_NITS_STD = 1029.4;
+
+    // Stock Flyme 12.5.1 NT37290_BOE_PVT (retail PVT) gamma 12-bit (0..4095) -> nits LUT
+    private static final float[] BRIGHTNESS_POINTS_PVT = new float[] {
+        0.000854597f, 0.001953602f, 0.012210012f, 0.024420024f, 0.048840049f,
+        0.061050061f, 0.073260073f, 0.085470085f, 0.097680098f, 0.109890110f,
+        0.122100122f, 0.134310134f, 0.146520147f, 0.158730159f, 0.170940171f,
+        0.183150183f, 0.195360195f, 0.207570208f, 0.219780220f, 0.231990232f,
+        0.244200244f, 0.268620269f, 0.293040293f, 0.317460317f, 0.341880342f,
+        0.366300366f, 0.402930403f, 0.439560440f, 0.476190476f, 0.512820513f,
+        0.549450549f, 0.586080586f, 0.622710623f, 0.659340659f, 0.695970696f,
+        0.732600733f, 0.769230769f, 0.805860806f, 0.842490842f, 0.858363858f,
         1.000000000f
     };
-    private static final float[] NITS_POINTS = new float[] {
-        1.0f, 2.0f, 2.35f, 4.74f, 5.43f,
-        12.84f, 27.2f, 50.74f, 74.32f, 98.91f,
-        134.1f, 181.4f, 242.9f, 323.2f, 371.9f,
-        435.2f, 484.0f, 491.6f, 689.0f, 886.0f,
-        1086.0f
+    private static final float[] NITS_POINTS_PVT = new float[] {
+        1.8f, 2.007f, 2.311f, 2.71f, 3.651f,
+        4.271f, 5.032f, 5.847f, 6.91f, 8.543f,
+        10.17f, 11.88f, 14.02f, 16.29f, 18.78f,
+        21.64f, 23.75f, 29.01f, 34.09f, 38.87f,
+        43.1f, 51.19f, 58.01f, 69.37f, 81.02f,
+        91.72f, 111.6f, 134.7f, 160.9f, 190.6f,
+        220.9f, 254.0f, 292.2f, 332.7f, 374.0f,
+        419.3f, 466.2f, 516.2f, 570.2f, 595.2f,
+        1273.0f
     };
-
-    // NT37290 Global HBM command (51 0f 46 -> DBV 3910 / 4095 = 0.954823 -> 1028.6 nits)
-    private static final double HBM_NITS = 1028.6;
+    // DBV 0x0F46 (3910) on NT37290_BOE_PVT: linear interp (3515->595.2, 4095->1273.0) = 1056.8 nits
+    private static final double HBM_NITS_PVT = 1056.8;
     private static final double INV_GAMMA = 1.0 / 2.2;
+
+    private static volatile Boolean sIsPvtPanel;
     private static final float MAX_AWAKE_DIM_ALPHA = 0.95f;
     private static final float MIN_DOZE_DIM_ALPHA = 0.85f;
     private static final float MAX_DOZE_DIM_ALPHA = 0.97f;
@@ -195,25 +224,57 @@ public final class MeizuFodSpotlight {
         return 0.15f;
     }
 
-    private static float brightnessToNits(float b) {
-        if (b <= BRIGHTNESS_POINTS[0]) {
-            return NITS_POINTS[0];
+    private static boolean isPvtPanel() {
+        Boolean cached = sIsPvtPanel;
+        if (cached != null) {
+            return cached;
         }
-        int last = BRIGHTNESS_POINTS.length - 1;
-        if (b >= BRIGHTNESS_POINTS[last]) {
-            return NITS_POINTS[last];
+        boolean pvt = false;
+        String info = readFirstLine(PANEL_INFO_PATH);
+        if (info != null && !info.isEmpty()) {
+            pvt = info.toUpperCase(Locale.ROOT).contains("PVT");
+        } else {
+            String cmdline = readFirstLine(CMDLINE_PATH);
+            if (cmdline != null && !cmdline.isEmpty()) {
+                pvt = cmdline.toLowerCase(Locale.ROOT).contains("nt37290_boe_pvt");
+            }
+        }
+        sIsPvtPanel = pvt;
+        Log.i(TAG, "FOD dim LUT selected: " + (pvt ? "NT37290_BOE_PVT" : "NT37290_BOE"));
+        return pvt;
+    }
+
+    private static String readFirstLine(String path) {
+        try (BufferedReader br = new BufferedReader(new FileReader(path))) {
+            String line = br.readLine();
+            return line != null ? line.trim() : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static float brightnessToNits(float b) {
+        boolean pvt = isPvtPanel();
+        float[] xs = pvt ? BRIGHTNESS_POINTS_PVT : BRIGHTNESS_POINTS_STD;
+        float[] ys = pvt ? NITS_POINTS_PVT : NITS_POINTS_STD;
+        if (b <= xs[0]) {
+            return ys[0];
+        }
+        int last = xs.length - 1;
+        if (b >= xs[last]) {
+            return ys[last];
         }
         for (int i = 1; i <= last; i++) {
-            if (b <= BRIGHTNESS_POINTS[i]) {
-                float x0 = BRIGHTNESS_POINTS[i - 1];
-                float x1 = BRIGHTNESS_POINTS[i];
-                float y0 = NITS_POINTS[i - 1];
-                float y1 = NITS_POINTS[i];
+            if (b <= xs[i]) {
+                float x0 = xs[i - 1];
+                float x1 = xs[i];
+                float y0 = ys[i - 1];
+                float y1 = ys[i];
                 float t = (b - x0) / (x1 - x0);
                 return y0 + t * (y1 - y0);
             }
         }
-        return NITS_POINTS[last];
+        return ys[last];
     }
 
     private static float computeDimAlpha(boolean panelOff) {
@@ -238,7 +299,8 @@ public final class MeizuFodSpotlight {
 
         float b = getNormalizedBrightness(dm);
         float nits = brightnessToNits(b);
-        double ratio = Math.max(0.0, Math.min(1.0, nits / HBM_NITS));
+        double hbmNits = isPvtPanel() ? HBM_NITS_PVT : HBM_NITS_STD;
+        double ratio = Math.max(0.0, Math.min(1.0, nits / hbmNits));
         float alpha = (float) (1.0 - Math.pow(ratio, INV_GAMMA));
 
         if (displayState == Display.STATE_DOZE || displayState == Display.STATE_DOZE_SUSPEND) {

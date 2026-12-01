@@ -1,7 +1,8 @@
 <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
 <!--
-DisplayDeviceConfig for Meizu 20 INFINITY (m2392, BOE NT37290 1368x3192 120Hz OLED).
+DisplayDeviceConfig for Meizu 20 INFINITY (m2392, BOE NT37290 non-PVT batch, 1368x3192 120Hz OLED).
 Physical display id: local:4630946425541686403 (port 131).
+Calibration: Stock Flyme 12.5.1 config_screenBrightnessBacklight/Nits (DBV 15..3515 normal, 3516..4095 HBM).
 -->
 <displayConfiguration>
     <name>MEIZU 20 INFINITY built-in OLED</name>
@@ -13,93 +14,89 @@ Physical display id: local:4630946425541686403 (port 131).
         </density>
     </densityMapping>
 
-    <screenBrightnessDefault>0.35</screenBrightnessDefault>
+    <screenBrightnessDefault>0.126495726</screenBrightnessDefault>
 
-    <!-- 12-bit (0..4095) normalized backlight to nits mapping -->
+    <!-- Stock Flyme 12.5.1 m2392 12-bit (0..4095) normalized backlight to nits mapping -->
     <screenBrightnessMap>
-        <point>
-            <value>0.000366256</value>
-            <nits>1.0</nits>
-        </point>
         <point>
             <value>0.000854597</value>
             <nits>2.0</nits>
         </point>
         <point>
-            <value>0.001709402</value>
-            <nits>2.35</nits>
+            <value>0.003663004</value>
+            <nits>3.98</nits>
         </point>
         <point>
-            <value>0.004639805</value>
-            <nits>4.74</nits>
+            <value>0.007326007</value>
+            <nits>5.84</nits>
         </point>
         <point>
-            <value>0.005616606</value>
-            <nits>5.43</nits>
+            <value>0.024420024</value>
+            <nits>16.2</nits>
         </point>
         <point>
-            <value>0.013431013</value>
-            <nits>12.84</nits>
+            <value>0.043956044</value>
+            <nits>30.87</nits>
         </point>
         <point>
-            <value>0.028083028</value>
-            <nits>27.2</nits>
+            <value>0.058608059</value>
+            <nits>40.2</nits>
         </point>
         <point>
-            <value>0.052503053</value>
-            <nits>50.74</nits>
+            <value>0.085470085</value>
+            <nits>60.13</nits>
         </point>
         <point>
-            <value>0.076923077</value>
-            <nits>74.32</nits>
+            <value>0.122100122</value>
+            <nits>85.2</nits>
         </point>
         <point>
-            <value>0.101343101</value>
-            <nits>98.91</nits>
+            <value>0.183150183</value>
+            <nits>123.7</nits>
         </point>
         <point>
-            <value>0.135531136</value>
-            <nits>134.1</nits>
+            <value>0.244200244</value>
+            <nits>164.5</nits>
         </point>
         <point>
-            <value>0.184371184</value>
-            <nits>181.4</nits>
+            <value>0.305250305</value>
+            <nits>200.7</nits>
         </point>
         <point>
-            <value>0.247863248</value>
-            <nits>242.9</nits>
+            <value>0.366300366</value>
+            <nits>243.5</nits>
         </point>
         <point>
-            <value>0.330891331</value>
-            <nits>323.2</nits>
+            <value>0.488400488</value>
+            <nits>326.7</nits>
         </point>
         <point>
-            <value>0.37973138</value>
-            <nits>371.9</nits>
+            <value>0.610500611</value>
+            <nits>402.2</nits>
         </point>
         <point>
-            <value>0.443223443</value>
-            <nits>435.2</nits>
+            <value>0.732600733</value>
+            <nits>489.0</nits>
         </point>
         <point>
-            <value>0.492063492</value>
-            <nits>484.0</nits>
+            <value>0.858363858</value>
+            <nits>580.4</nits>
         </point>
         <point>
-            <value>0.4998779</value>
-            <nits>491.6</nits>
+            <value>0.858608059</value>
+            <nits>585.5</nits>
         </point>
         <point>
-            <value>0.671550672</value>
-            <nits>689.0</nits>
+            <value>0.915750916</value>
+            <nits>831.0</nits>
         </point>
         <point>
-            <value>0.842490842</value>
-            <nits>886.0</nits>
+            <value>0.976800977</value>
+            <nits>1141.0</nits>
         </point>
         <point>
             <value>1.0</value>
-            <nits>1086.0</nits>
+            <nits>1273.0</nits>
         </point>
     </screenBrightnessMap>
 
@@ -114,8 +111,9 @@ Physical display id: local:4630946425541686403 (port 131).
     </lightSensor>
 
     <highBrightnessMode enabled="true">
-        <transitionPoint>0.4998779</transitionPoint>
-        <minimumLux>4475</minimumLux>
+        <!-- Stock Flyme normal max DBV 3515 / 4095 (HBM above 3515 up to 4095 = 1273 nits) -->
+        <transitionPoint>0.858363858</transitionPoint>
+        <minimumLux>8000</minimumLux>
         <timing>
             <timeWindowSecs>0</timeWindowSecs>
             <timeMaxSecs>0</timeMaxSecs>
@@ -130,12 +128,12 @@ Physical display id: local:4630946425541686403 (port 131).
                 <hdrRatio>8.0</hdrRatio>
             </point>
             <point>
-                <sdrNits>1086.0</sdrNits>
+                <sdrNits>1273.0</sdrNits>
                 <hdrRatio>8.0</hdrRatio>
             </point>
         </sdrHdrRatioMap>
     </highBrightnessMode>
 
-    <ambientLightHorizonLong>3000</ambientLightHorizonLong>
+    <ambientLightHorizonLong>1500</ambientLightHorizonLong>
     <ambientLightHorizonShort>1000</ambientLightHorizonShort>
 </displayConfiguration>

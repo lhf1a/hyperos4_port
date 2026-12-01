@@ -266,6 +266,75 @@ def patch_shortcut_actions_smali(smali_path: str) -> None:
         f.write(text)
 
 
+def patch_refactor_animator_smali(smali_path: str) -> None:
+    """Tune HyperOS 4 RefactorAutoBrightnessAnimator darkening ramp durations so
+    dimming responds smoothly in ~2.0-3.5s (max 6s) instead of stock haotian's
+    ultra-slow 12-60s crawl that makes covering the ALS appear unresponsive."""
+    with open(smali_path, "r", encoding="utf-8") as f:
+        text = f.read()
+
+    # 1. updateFactor(): factor transition duration 10.0s (darken) / 5.0s (brighten) -> 3.0s / 2.5s
+    factor_anchor = (
+        "    const-wide/high16 v8, 0x4024000000000000L    # 10.0\n"
+        "\n"
+        "    const-wide/high16 v10, 0x4014000000000000L    # 5.0"
+    )
+    factor_repl = (
+        "    const-wide/high16 v8, 0x4008000000000000L    # 3.0\n"
+        "\n"
+        "    const-wide/high16 v10, 0x4004000000000000L    # 2.5"
+    )
+    assert text.count(factor_anchor) == 1, (
+        f"Expected 1 updateFactor duration anchor in RefactorAutoBrightnessAnimator.smali, found {text.count(factor_anchor)}"
+    )
+    text = text.replace(factor_anchor, factor_repl, 1)
+
+    # 2. updatePerceptualDuration(): darkening [60, 60, 18, 12, 6, 5]s -> [6.0, 6.0, 3.5, 2.8, 2.0, 1.8]s
+    dur_anchor = (
+        "    :array_ce\n"
+        "    .array-data 4\n"
+        "        0x42700000    # 60.0f\n"
+        "        0x42700000    # 60.0f\n"
+        "        0x41900000    # 18.0f\n"
+        "        0x41400000    # 12.0f\n"
+        "        0x40c00000    # 6.0f\n"
+        "        0x40a00000    # 5.0f\n"
+        "        0x40a00000    # 5.0f\n"
+        "        0x40a00000    # 5.0f\n"
+        "        0x40891eb8    # 4.285f\n"
+        "        0x4036e148    # 2.8575f\n"
+        "        0x40200000    # 2.5f\n"
+        "        0x40200000    # 2.5f\n"
+        "        0x40200000    # 2.5f\n"
+        "    .end array-data"
+    )
+    dur_repl = (
+        "    :array_ce\n"
+        "    .array-data 4\n"
+        "        0x40c00000    # 6.0f\n"
+        "        0x40c00000    # 6.0f\n"
+        "        0x40600000    # 3.5f\n"
+        "        0x40333333    # 2.8f\n"
+        "        0x40000000    # 2.0f\n"
+        "        0x3fe66666    # 1.8f\n"
+        "        0x3fe66666    # 1.8f\n"
+        "        0x40200000    # 2.5f\n"
+        "        0x40200000    # 2.5f\n"
+        "        0x400ccccd    # 2.2f\n"
+        "        0x40000000    # 2.0f\n"
+        "        0x40000000    # 2.0f\n"
+        "        0x40000000    # 2.0f\n"
+        "    .end array-data"
+    )
+    assert text.count(dur_anchor) == 1, (
+        f"Expected 1 updatePerceptualDuration array_ce anchor in RefactorAutoBrightnessAnimator.smali, found {text.count(dur_anchor)}"
+    )
+    text = text.replace(dur_anchor, dur_repl, 1)
+
+    with open(smali_path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
 def main() -> None:
     if len(sys.argv) != 3:
         raise SystemExit(f"Usage: {sys.argv[0]} <MeizuFodSpotlight.java> <system_ext_dir>")
@@ -317,6 +386,12 @@ def main() -> None:
             "com/android/server/biometrics/sensors/fingerprint/FingerprintServiceStubImpl.smali",
         )
         patch_stub_smali(stub_smali)
+
+        animator_smali = os.path.join(
+            smali_dir,
+            "com/android/server/display/RefactorAutoBrightnessAnimator.smali",
+        )
+        patch_refactor_animator_smali(animator_smali)
 
         shortcut_smali = os.path.join(
             smali_dir2,

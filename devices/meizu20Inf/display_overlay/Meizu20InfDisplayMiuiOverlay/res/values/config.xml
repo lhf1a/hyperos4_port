@@ -1,0 +1,352 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        HyperOS 4 V1 brightness curve (RefactorNitController + RefactorBrightnessUtil +
+        ManualMaxBrightnessController) and Full-Screen AOD brightness curve
+        (DozeAutoBrightnessController + MiuiFullAodManager) calibrated for Meizu 20 INFINITY
+        (m2392: BOE NT37290 2.0..580.4 nits normal max / 1273.0 nits HBM).
+
+        All target nits are converted to normalized backlight via DisplayDeviceConfig
+        (display_id_4630946425541686403.xml on NT37290_BOE, auto-redirected to *_pvt.xml
+        on NT37290_BOE_PVT by MeizuCompatHelper), so both panel batches achieve identical
+        physical luminance, slider perception, and full-screen AOD wallpaper dimming.
+    -->
+
+    <!-- Minimum logical nit matching m2392 panel floor (2.0 nits) -->
+    <item name="config_minLogicalNit" format="float" type="dimen">2</item>
+
+    <!-- Default logical nit curve:
+         [0, defNit0=7.0, luxSeg0=30, defNit30=128, 0, luxSeg1=600, defNitMidHigh=310, luxMax=5000, maxLogical=1060]
+         Yields ~7.0 nits @ 0 lux, ~80 nits @ 30 lux, ~92 nits @ 100 lux, ~148 nits @ 455 lux,
+         ~172 nits @ 600 lux, ~300 nits @ 2000 lux, 580.4 nits @ 5000..8000 lux. -->
+    <array name="config_defaultLogicalCurve" translatable="false">
+        <item>0</item>
+        <item>7.0</item>
+        <item>30</item>
+        <item>128</item>
+        <item>0</item>
+        <item>600</item>
+        <item>310</item>
+        <item>5000</item>
+        <item>1060</item>
+    </array>
+
+    <!-- Low-end luminance floor factor vs ambient lux -->
+    <array name="config_firstFactorConfig" translatable="false">
+        <item>5</item>
+        <item>30</item>
+        <item>100</item>
+        <item>500</item>
+        <item>1000</item>
+        <item>66520</item>
+        <item>1</item>
+        <item>2</item>
+        <item>6</item>
+        <item>6</item>
+        <item>12</item>
+        <item>80</item>
+    </array>
+
+    <!-- Upper-end scaling factor vs ambient lux:
+         1060 * 0.5475 = 580.35 nits at 3000..8000 lux (exact m2392 normal-mode max before HBM) -->
+    <array name="config_secondFactorConfig" translatable="false">
+        <item>1</item>
+        <item>30</item>
+        <item>1000</item>
+        <item>3000</item>
+        <item>5000</item>
+        <item>8000</item>
+        <item>0.24</item>
+        <item>0.52</item>
+        <item>0.52</item>
+        <item>0.5475</item>
+        <item>0.5475</item>
+        <item>0.5475</item>
+    </array>
+
+    <!-- Manual mode dynamic max nit factor (indoor <2000 lux -> 500 nits,
+         bright indoor/outdoor >=2000 lux -> 580.4 nits normal max; zero top-end dead zone) -->
+    <array name="config_manualFactorSecondConfig" translatable="false">
+        <item>0.4717</item>
+        <item>0.54755</item>
+        <item>0.54755</item>
+    </array>
+
+    <!-- High-lux HBM ramp (>8000 lux -> 65000 lux: 580.4 nits -> 1273.0 nits) -->
+    <array name="config_highLuxPoints" translatable="false">
+        <item>8000</item>
+        <item>10000</item>
+        <item>15000</item>
+        <item>20000</item>
+        <item>30000</item>
+        <item>45000</item>
+        <item>65000</item>
+    </array>
+    <array name="config_highLuxScalingFactorPoints" translatable="false">
+        <item>1.0</item>
+        <item>1.35</item>
+        <item>1.65</item>
+        <item>1.80</item>
+        <item>1.95</item>
+        <item>2.10</item>
+        <item>2.1933</item>
+    </array>
+
+    <!-- 101-point perceptual logical nit <-> slider (%) table spanning 2..1060 -->
+    <array name="config_logicalBrightnessSet" translatable="false">
+        <item>2</item>
+        <item>2.07999</item>
+        <item>2.17</item>
+        <item>2.25999</item>
+        <item>2.34999</item>
+        <item>2.45</item>
+        <item>2.54999</item>
+        <item>2.65</item>
+        <item>2.75999</item>
+        <item>2.87999</item>
+        <item>2.98998</item>
+        <item>3.11999</item>
+        <item>3.25998</item>
+        <item>3.44999</item>
+        <item>3.71002</item>
+        <item>4.04011</item>
+        <item>4.48002</item>
+        <item>5.04999</item>
+        <item>5.78</item>
+        <item>6.76003</item>
+        <item>8.12009</item>
+        <item>9.92018</item>
+        <item>11.1699</item>
+        <item>13.8305</item>
+        <item>16.8821</item>
+        <item>20.2804</item>
+        <item>24.0101</item>
+        <item>28.0302</item>
+        <item>32.34</item>
+        <item>36.8998</item>
+        <item>41.7001</item>
+        <item>46.7199</item>
+        <item>51.9302</item>
+        <item>57.3097</item>
+        <item>62.853</item>
+        <item>68.4229</item>
+        <item>74.2813</item>
+        <item>80.1399</item>
+        <item>86.0702</item>
+        <item>92.0403</item>
+        <item>98.0303</item>
+        <item>104.03</item>
+        <item>110.01</item>
+        <item>115.941</item>
+        <item>121.821</item>
+        <item>127.61</item>
+        <item>133.29</item>
+        <item>138.85</item>
+        <item>144.27</item>
+        <item>149.51</item>
+        <item>154.999</item>
+        <item>166.842</item>
+        <item>178.914</item>
+        <item>191.232</item>
+        <item>203.804</item>
+        <item>216.634</item>
+        <item>229.713</item>
+        <item>243.057</item>
+        <item>256.685</item>
+        <item>270.547</item>
+        <item>284.698</item>
+        <item>299.13</item>
+        <item>313.822</item>
+        <item>328.806</item>
+        <item>344.066</item>
+        <item>359.609</item>
+        <item>375.419</item>
+        <item>391.53</item>
+        <item>407.943</item>
+        <item>424.645</item>
+        <item>441.606</item>
+        <item>458.87</item>
+        <item>476.433</item>
+        <item>494.282</item>
+        <item>512.443</item>
+        <item>530.817</item>
+        <item>549.511</item>
+        <item>568.479</item>
+        <item>587.724</item>
+        <item>607.238</item>
+        <item>627.028</item>
+        <item>647.057</item>
+        <item>667.35</item>
+        <item>687.876</item>
+        <item>708.649</item>
+        <item>729.634</item>
+        <item>750.837</item>
+        <item>772.23</item>
+        <item>793.82</item>
+        <item>815.564</item>
+        <item>837.471</item>
+        <item>859.519</item>
+        <item>881.678</item>
+        <item>903.923</item>
+        <item>926.246</item>
+        <item>948.608</item>
+        <item>970.976</item>
+        <item>993.341</item>
+        <item>1015.66</item>
+        <item>1037.88</item>
+        <item>1060</item>
+    </array>
+
+    <!-- OPR / thermal / battery brightness caps scaled from haotian (3200 nits) to m2392 (1273 nits) -->
+    <integer-array name="config_opr_nit_threshold" translatable="false">
+        <item>1273</item>
+        <item>1200</item>
+        <item>1100</item>
+        <item>1000</item>
+        <item>900</item>
+        <item>850</item>
+        <item>800</item>
+        <item>750</item>
+        <item>700</item>
+        <item>650</item>
+        <item>600</item>
+        <item>580</item>
+        <item>500</item>
+    </integer-array>
+    <integer name="config_opr_max_nit_threshold">580</integer>
+    <item name="config_battery_level_limit_nit_threshold" format="float" type="dimen">580</item>
+    <item name="config_clamped_hdr_brightness_for_opr_optimize" format="float" type="dimen">0.90</item>
+    <array name="config_ambientLuxMaxNitPoints" translatable="false">
+        <item>84</item>
+        <item>84</item>
+        <item>150</item>
+        <item>185</item>
+        <item>307.2</item>
+        <item>580.4</item>
+        <item>1273</item>
+    </array>
+    <array name="config_ambientLuxMaxNitPoints_cbmBrightening" translatable="false">
+        <item>84</item>
+        <item>84</item>
+        <item>150</item>
+        <item>238</item>
+        <item>365.1</item>
+        <item>580.4</item>
+        <item>1273</item>
+    </array>
+    <array name="config_dynamicMaxNitsLevels" translatable="false">
+        <item>254.4</item>
+        <item>254.4</item>
+        <item>500</item>
+        <item>500</item>
+        <item>580.4</item>
+        <item>1000</item>
+    </array>
+
+    <!-- Disable haotian-only sensors (rear assist ALS, AON camera flare, NonUI pocket,
+         step-mode 3s/10s darkening debounce, and top-half touch cover protection) that
+         m2392 does not have or that stall darkening when covering the under-display ALS. -->
+    <bool name="config_brightness_useaonflare">false</bool>
+    <bool name="config_brightness_useassistsensor">false</bool>
+    <bool name="config_brightness_usenonui">false</bool>
+    <bool name="config_brightness_step_mode_supported">false</bool>
+    <bool name="config_support_touch_cover_protection">false</bool>
+    <integer name="config_dynamicdebounce1">2000</integer>
+    <integer name="config_dynamicdebounce2">1000</integer>
+    <integer name="config_step_mode_darken_debounce_time">1200</integer>
+
+    <!-- Responsive ~50% darkening hysteresis spline (stock framework-ext-res required an
+         88% drop at 360 lux -> 45.34 lux before darkening even triggered). -->
+    <array name="config_ambientDarkeningLux" translatable="false">
+        <item>0</item>
+        <item>1</item>
+        <item>5</item>
+        <item>10</item>
+        <item>15</item>
+        <item>30</item>
+        <item>60</item>
+        <item>100</item>
+        <item>200</item>
+        <item>360</item>
+        <item>600</item>
+        <item>1000</item>
+        <item>3000</item>
+        <item>20000</item>
+    </array>
+    <array name="config_ambientDarkeningThresholds" translatable="false">
+        <item>0</item>
+        <item>0.3</item>
+        <item>2.2</item>
+        <item>4.5</item>
+        <item>7.5</item>
+        <item>15</item>
+        <item>30</item>
+        <item>50</item>
+        <item>100</item>
+        <item>180</item>
+        <item>300</item>
+        <item>500</item>
+        <item>1500</item>
+        <item>10000</item>
+    </array>
+
+    <!-- Full-Screen AOD auto-brightness curve (DozeAutoBrightnessController + MiuiFullAodManager).
+         Calibrated for m2392 Normal-Mode OLED so indoor rooms (100..500 lux) stay at 16..25 nits
+         with smooth wallpaperBlack dimming (0.52..0.38) instead of jumping straight to 30..36 nits
+         at 50 lux, while ramping up to 31..65 nits outdoors (1000..4000 lux). -->
+    <integer-array name="config_autoBrightnessLevelsWhenDoze" translatable="false">
+        <item>1</item>
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+        <item>5</item>
+        <item>6</item>
+        <item>7</item>
+        <item>8</item>
+        <item>9</item>
+        <item>10</item>
+        <item>15</item>
+        <item>20</item>
+        <item>30</item>
+        <item>50</item>
+        <item>100</item>
+        <item>200</item>
+        <item>300</item>
+        <item>500</item>
+        <item>1000</item>
+        <item>1500</item>
+        <item>2000</item>
+        <item>2500</item>
+        <item>3000</item>
+        <item>3500</item>
+        <item>4000</item>
+    </integer-array>
+    <array name="config_autoDisplayValuesNitsWhenDoze" translatable="false">
+        <item>2.0</item>
+        <item>2.2</item>
+        <item>2.5</item>
+        <item>2.8</item>
+        <item>3.1</item>
+        <item>3.5</item>
+        <item>3.9</item>
+        <item>4.3</item>
+        <item>4.7</item>
+        <item>5.1</item>
+        <item>5.5</item>
+        <item>7.0</item>
+        <item>8.5</item>
+        <item>10.5</item>
+        <item>13.0</item>
+        <item>16.0</item>
+        <item>19.0</item>
+        <item>21.5</item>
+        <item>25.0</item>
+        <item>31.0</item>
+        <item>38.0</item>
+        <item>44.0</item>
+        <item>50.0</item>
+        <item>56.0</item>
+        <item>61.0</item>
+        <item>65.0</item>
+    </array>
+</resources>

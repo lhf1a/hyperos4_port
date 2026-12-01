@@ -200,6 +200,74 @@ def patch_broadcast_controller(smali_path: str) -> None:
         f.write(text)
 
 
+def patch_display_device_config(smali_path: str) -> None:
+    with open(smali_path, "r", encoding="utf-8") as f:
+        text = f.read()
+
+    anchor = (
+        ".method public initFromFile(Ljava/io/File;)Z\n"
+        "    .registers 10\n"
+        "    .param p1, \"configFile\"    # Ljava/io/File;\n"
+        "\n"
+        "    .line 2097\n"
+        "    invoke-virtual {p1}, Ljava/io/File;->exists()Z\n"
+    )
+    replacement = (
+        ".method public initFromFile(Ljava/io/File;)Z\n"
+        "    .registers 10\n"
+        "    .param p1, \"configFile\"    # Ljava/io/File;\n"
+        "\n"
+        "    invoke-static {p1}, Lcom/meizu/server/MeizuCompatHelper;->resolveDisplayConfigFile(Ljava/io/File;)Ljava/io/File;\n"
+        "\n"
+        "    move-result-object p1\n"
+        "\n"
+        "    .line 2097\n"
+        "    invoke-virtual {p1}, Ljava/io/File;->exists()Z\n"
+    )
+    assert text.count(anchor) == 1, (
+        f"Expected 1 initFromFile anchor in DisplayDeviceConfig.smali, found {text.count(anchor)}"
+    )
+    text = text.replace(anchor, replacement, 1)
+    with open(smali_path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def patch_display_brightness_mapping_config(smali_path: str) -> None:
+    with open(smali_path, "r", encoding="utf-8") as f:
+        text = f.read()
+
+    anchor = (
+        "    invoke-static {v0, v1}, "
+        "Lcom/android/server/display/DisplayDeviceConfig;->getFloatArray(Landroid/content/res/TypedArray;F)[F\n"
+        "\n"
+        "    move-result-object v0\n"
+        "\n"
+        "    iput-object v0, p0, "
+        "Lcom/android/server/display/config/DisplayBrightnessMappingConfig;->mBrightnessLevelsNits:[F\n"
+    )
+    replacement = (
+        "    invoke-static {v0, v1}, "
+        "Lcom/android/server/display/DisplayDeviceConfig;->getFloatArray(Landroid/content/res/TypedArray;F)[F\n"
+        "\n"
+        "    move-result-object v0\n"
+        "\n"
+        "    invoke-static {v0}, "
+        "Lcom/meizu/server/MeizuCompatHelper;->resolveAutoBrightnessNits([F)[F\n"
+        "\n"
+        "    move-result-object v0\n"
+        "\n"
+        "    iput-object v0, p0, "
+        "Lcom/android/server/display/config/DisplayBrightnessMappingConfig;->mBrightnessLevelsNits:[F\n"
+    )
+    assert text.count(anchor) == 1, (
+        f"Expected 1 mBrightnessLevelsNits anchor in DisplayBrightnessMappingConfig.smali, "
+        f"found {text.count(anchor)}"
+    )
+    text = text.replace(anchor, replacement, 1)
+    with open(smali_path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit(f"Usage: {sys.argv[0]} <system_dir (e.g. work_build/system/system)>")
@@ -229,7 +297,8 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="meizu_services_") as tmp:
         helper_dex = compile_java_to_dex(helper_srcs, os.path.join(tmp, "helper"))
 
-        # Locate DEX files holding ScanPackageUtils/InstallPackageHelper and SystemServer.
+        # Locate DEX files holding ScanPackageUtils/InstallPackageHelper, SystemServer,
+        # BroadcastController, and DisplayDeviceConfig/DisplayBrightnessMappingConfig.
         with zipfile.ZipFile(jar_path, "r") as zin:
             dex_names = sorted(
                 n for n in zin.namelist() if re.fullmatch(r"classes\d*\.dex", n)
@@ -237,6 +306,7 @@ def main() -> None:
             pm_dex_name = None
             ss_dex_name = None
             bc_dex_name = None
+            disp_dex_name = None
             for n in dex_names:
                 d = zin.read(n)
                 if b"Lcom/android/server/pm/ScanPackageUtils;" in d:
@@ -248,22 +318,25 @@ def main() -> None:
                     ss_dex_name = n
                 if b"Lcom/android/server/am/BroadcastController;" in d:
                     bc_dex_name = n
+                if (
+                    b"Display configuration is not a file: " in d
+                    and b"Lcom/android/server/display/config/DisplayBrightnessMappingConfig;" in d
+                ):
+                    disp_dex_name = n
             assert pm_dex_name is not None, "ScanPackageUtils not found in services.jar"
             assert ss_dex_name is not None, "SystemServer not found in services.jar"
             assert bc_dex_name is not None, "BroadcastController not found in services.jar"
-            assert bc_dex_name in (pm_dex_name, ss_dex_name), (
-                f"BroadcastController in unexpected DEX {bc_dex_name} (pm={pm_dex_name}, ss={ss_dex_name})"
+            assert disp_dex_name is not None, (
+                "DisplayDeviceConfig/DisplayBrightnessMappingConfig not found in services.jar"
             )
 
-            orig_pm_dex = os.path.join(tmp, "orig_pm.dex")
-            with open(orig_pm_dex, "wb") as f:
-                f.write(zin.read(pm_dex_name))
-
-            orig_ss_dex = None
-            if ss_dex_name != pm_dex_name:
-                orig_ss_dex = os.path.join(tmp, "orig_ss.dex")
-                with open(orig_ss_dex, "wb") as f:
-                    f.write(zin.read(ss_dex_name))
+            dex_targets = sorted({pm_dex_name, ss_dex_name, bc_dex_name, disp_dex_name})
+            orig_dex_paths = {}
+            for dn in dex_targets:
+                p = os.path.join(tmp, f"orig_{dn}")
+                with open(p, "wb") as f:
+                    f.write(zin.read(dn))
+                orig_dex_paths[dn] = p
 
         next_dex_idx = max(
             1 if n == "classes.dex" else int(n[len("classes") : -len(".dex")])
@@ -271,45 +344,41 @@ def main() -> None:
         ) + 1
         extra_dex_name = f"classes{next_dex_idx}.dex"
 
-        api_pm = dex_api_level(orig_pm_dex)
-        smali_pm_dir = os.path.join(tmp, "smali_pm")
-        subprocess.check_call(["baksmali", "d", "-a", str(api_pm), orig_pm_dex, "-o", smali_pm_dir])
-        patch_scan_package_utils(
-            os.path.join(smali_pm_dir, "com/android/server/pm/ScanPackageUtils.smali")
-        )
-        patch_install_package_helper(
-            os.path.join(smali_pm_dir, "com/android/server/pm/InstallPackageHelper.smali")
-        )
-        if ss_dex_name == pm_dex_name:
-            patch_system_server(
-                os.path.join(smali_pm_dir, "com/android/server/SystemServer.smali")
-            )
-        if bc_dex_name == pm_dex_name:
-            patch_broadcast_controller(
-                os.path.join(smali_pm_dir, "com/android/server/am/BroadcastController.smali")
-            )
-        patched_pm_dex = os.path.join(tmp, "patched_pm.dex")
-        subprocess.check_call(["smali", "a", "-a", str(api_pm), smali_pm_dir, "-o", patched_pm_dex])
-
-        replacements = {
-            pm_dex_name: patched_pm_dex,
-            extra_dex_name: helper_dex,
-        }
-        api_ss = api_pm
-        if ss_dex_name != pm_dex_name:
-            api_ss = dex_api_level(orig_ss_dex)
-            smali_ss_dir = os.path.join(tmp, "smali_ss")
-            subprocess.check_call(["baksmali", "d", "-a", str(api_ss), orig_ss_dex, "-o", smali_ss_dir])
-            patch_system_server(
-                os.path.join(smali_ss_dir, "com/android/server/SystemServer.smali")
-            )
-            if bc_dex_name == ss_dex_name:
-                patch_broadcast_controller(
-                    os.path.join(smali_ss_dir, "com/android/server/am/BroadcastController.smali")
+        replacements = {extra_dex_name: helper_dex}
+        dex_apis = {}
+        for dn in dex_targets:
+            api = dex_api_level(orig_dex_paths[dn])
+            dex_apis[dn] = api
+            smali_dir = os.path.join(tmp, f"smali_{dn}")
+            subprocess.check_call(["baksmali", "d", "-a", str(api), orig_dex_paths[dn], "-o", smali_dir])
+            if dn == pm_dex_name:
+                patch_scan_package_utils(
+                    os.path.join(smali_dir, "com/android/server/pm/ScanPackageUtils.smali")
                 )
-            patched_ss_dex = os.path.join(tmp, "patched_ss.dex")
-            subprocess.check_call(["smali", "a", "-a", str(api_ss), smali_ss_dir, "-o", patched_ss_dex])
-            replacements[ss_dex_name] = patched_ss_dex
+                patch_install_package_helper(
+                    os.path.join(smali_dir, "com/android/server/pm/InstallPackageHelper.smali")
+                )
+            if dn == ss_dex_name:
+                patch_system_server(
+                    os.path.join(smali_dir, "com/android/server/SystemServer.smali")
+                )
+            if dn == bc_dex_name:
+                patch_broadcast_controller(
+                    os.path.join(smali_dir, "com/android/server/am/BroadcastController.smali")
+                )
+            if dn == disp_dex_name:
+                patch_display_device_config(
+                    os.path.join(smali_dir, "com/android/server/display/DisplayDeviceConfig.smali")
+                )
+                patch_display_brightness_mapping_config(
+                    os.path.join(
+                        smali_dir,
+                        "com/android/server/display/config/DisplayBrightnessMappingConfig.smali",
+                    )
+                )
+            patched_dex = os.path.join(tmp, f"patched_{dn}")
+            subprocess.check_call(["smali", "a", "-a", str(api), smali_dir, "-o", patched_dex])
+            replacements[dn] = patched_dex
 
         raw_jar = os.path.join(tmp, "services.raw.jar")
         aligned_jar = os.path.join(tmp, "services.aligned.jar")
@@ -348,8 +417,9 @@ def main() -> None:
             os.remove(p)
             removed += 1
 
+    dex_summary = ", ".join(f"{dn} api={dex_apis[dn]}" for dn in dex_targets)
     print(
-        f"Patched {jar_path} ({pm_dex_name} api={api_pm}, {ss_dex_name} api={api_ss}, "
+        f"Patched {jar_path} ({dex_summary}, "
         f"+{extra_dex_name} MeizuCompatHelper+MeizuDeviceStateService, "
         f"built {brand_jar}, removed {removed} stale oat/fsv_meta files)."
     )

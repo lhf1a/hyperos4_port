@@ -11,4 +11,85 @@
     <dimen name="rounded_corner_radius">126px</dimen>
     <dimen name="rounded_corner_radius_top">126px</dimen>
     <dimen name="rounded_corner_radius_bottom">126px</dimen>
+
+    <!-- Enable HyperOS 4 V1 refactored brightness policy (RefactorNitController +
+         HyperOSBrightnessPolicyV1 + ManualMaxBrightnessController + RampAnimator V1),
+         paired with Meizu20InfDisplayMiuiOverlay.apk (target com.miui.rom, priority 2000)
+         and dual-batch DisplayDeviceConfig (NT37290_BOE & NT37290_BOE_PVT). -->
+    <bool name="config_refactor_brightness_policy">true</bool>
+    <!-- Actual nit at 8000 lux (m2392 normal-mode max before HBM, used by RampAnimator) -->
+    <item name="config_8000LuxActualNit" format="float" type="dimen">580.4</item>
+    <!-- Default screen brightness matching display_id_4630946425541686403.xml (~88 nits) -->
+    <item name="config_screenBrightnessSettingDefaultFloat" format="float" type="dimen">0.126495726</item>
+
+    <!-- Stock Flyme 12.5.1 m2392 auto-brightness curve (lux -> nits).
+         Overrides haotian's 128-point 3200-nit curve in AospFrameworkResOverlay.apk (priority 12 < 2000).
+         On NT37290_BOE_PVT panels, MeizuCompatHelper.resolveAutoBrightnessNits() swaps the low-lux
+         points (0..18 lux) to stock config_newScreenAutoBrightnessDisplayValuesNits (6.1..65 nits). -->
+    <integer-array name="config_autoBrightnessLevels" translatable="false">
+        <item>1</item>
+        <item>3</item>
+        <item>6</item>
+        <item>18</item>
+        <item>32</item>
+        <item>56</item>
+        <item>114</item>
+        <item>223</item>
+        <item>455</item>
+        <item>665</item>
+        <item>873</item>
+        <item>1320</item>
+        <item>1515</item>
+        <item>1750</item>
+        <item>2060</item>
+        <item>3020</item>
+        <item>5020</item>
+        <item>8000</item>
+        <item>65000</item>
+    </integer-array>
+    <array name="config_autoBrightnessDisplayValuesNits" translatable="false">
+        <item>7.7</item>
+        <item>7.7</item>
+        <item>20</item>
+        <item>37</item>
+        <item>60</item>
+        <item>75</item>
+        <item>85</item>
+        <item>100</item>
+        <item>118.3</item>
+        <item>149.1</item>
+        <item>170.1</item>
+        <item>235.1</item>
+        <item>272.6</item>
+        <item>306.3</item>
+        <item>355.7</item>
+        <item>395.2</item>
+        <item>501</item>
+        <item>580</item>
+        <item>964</item>
+        <item>1273</item>
+    </array>
+    <!-- Matching 20-entry 14-bit fallback backlight array (length matches lux+1 for MIUI helpers) -->
+    <integer-array name="config_autoBrightnessLcdBacklightValues" translatable="false">
+        <item>170</item>
+        <item>170</item>
+        <item>483</item>
+        <item>878</item>
+        <item>1397</item>
+        <item>1756</item>
+        <item>1995</item>
+        <item>2384</item>
+        <item>2860</item>
+        <item>3624</item>
+        <item>4156</item>
+        <item>5804</item>
+        <item>6698</item>
+        <item>7511</item>
+        <item>8770</item>
+        <item>9818</item>
+        <item>12272</item>
+        <item>14056</item>
+        <item>15432</item>
+        <item>16383</item>
+    </integer-array>
 </resources>

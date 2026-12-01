@@ -4,11 +4,15 @@ import android.content.Context;
 import android.os.IBinder;
 import android.util.Log;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -42,8 +46,89 @@ public final class MeizuCompatHelper {
     private static volatile Method sGetUsesOptionalLibraries;
     private static volatile Method sAddUsesOptionalLibrary;
     private static volatile Method sSetAppComponentFactory;
+    private static volatile Boolean sIsPvtDisplayPanel;
+
+    private static final String PANEL_INFO_PATH = "/sys/kernel/display_drivers/panel_info";
+    private static final String CMDLINE_PATH = "/proc/cmdline";
+
+    // Stock Flyme 12.5.1 config_newScreenAutoBrightnessDisplayValuesNits for NT37290_BOE_PVT
+    private static final float[] PVT_AUTO_BRIGHTNESS_NITS = new float[] {
+        6.1f, 6.1f, 22.0f, 40.0f, 65.0f, 75.0f, 85.0f, 100.0f,
+        118.3f, 149.1f, 170.1f, 235.1f, 272.6f, 306.3f, 355.7f, 395.2f,
+        501.0f, 580.0f, 964.0f, 1273.0f
+    };
 
     private MeizuCompatHelper() {}
+
+    /**
+     * Detects whether this m2392 unit carries the retail PVT panel (NT37290_BOE_PVT, gamma DBV)
+     * or the non-PVT batch (NT37290_BOE, linear DBV). Mirrors Flyme BrightnessSynchronizer.isNewScreen().
+     */
+    public static boolean isPvtDisplayPanel() {
+        Boolean cached = sIsPvtDisplayPanel;
+        if (cached != null) {
+            return cached;
+        }
+        boolean isPvt = false;
+        String source = "default";
+        String panelInfo = readFirstLine(PANEL_INFO_PATH);
+        if (panelInfo != null && !panelInfo.isEmpty()) {
+            isPvt = panelInfo.toUpperCase(Locale.ROOT).contains("PVT");
+            source = "panel_info=" + panelInfo;
+        } else {
+            String cmdline = readFirstLine(CMDLINE_PATH);
+            if (cmdline != null && !cmdline.isEmpty()) {
+                isPvt = cmdline.toLowerCase(Locale.ROOT).contains("nt37290_boe_pvt");
+                source = "cmdline";
+            }
+        }
+        sIsPvtDisplayPanel = isPvt;
+        Log.i(TAG, "Display panel batch: " + (isPvt ? "NT37290_BOE_PVT" : "NT37290_BOE")
+                + " (" + source + ")");
+        return isPvt;
+    }
+
+    /**
+     * Redirects DisplayDeviceConfig to the sibling *_pvt.xml calibration file on NT37290_BOE_PVT
+     * units while keeping the default XML on non-PVT NT37290_BOE units.
+     */
+    public static File resolveDisplayConfigFile(File configFile) {
+        if (configFile == null || !isPvtDisplayPanel()) {
+            return configFile;
+        }
+        String name = configFile.getName();
+        if (!"display_id_4630946425541686403.xml".equals(name)
+                && !"display_port_131.xml".equals(name)) {
+            return configFile;
+        }
+        File pvtFile = new File(configFile.getParentFile(),
+                name.substring(0, name.length() - 4) + "_pvt.xml");
+        if (pvtFile.isFile()) {
+            Log.i(TAG, "Using PVT DisplayDeviceConfig: " + pvtFile.getPath());
+            return pvtFile;
+        }
+        return configFile;
+    }
+
+    /**
+     * Selects stock Flyme 12.5.1 PVT auto-brightness nits curve on NT37290_BOE_PVT panels
+     * while preserving the overlay's non-PVT curve on NT37290_BOE panels.
+     */
+    public static float[] resolveAutoBrightnessNits(float[] nits) {
+        if (nits != null && nits.length == PVT_AUTO_BRIGHTNESS_NITS.length && isPvtDisplayPanel()) {
+            return PVT_AUTO_BRIGHTNESS_NITS.clone();
+        }
+        return nits;
+    }
+
+    private static String readFirstLine(String path) {
+        try (BufferedReader br = new BufferedReader(new FileReader(path))) {
+            String line = br.readLine();
+            return line != null ? line.trim() : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
 
     public static boolean maybeSkipVerify(Object parsedPkg, boolean origSkipVerify) {
         if (origSkipVerify || parsedPkg == null) {

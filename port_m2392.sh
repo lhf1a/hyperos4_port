@@ -252,8 +252,12 @@ chmod 0644 "$PRODUCT/etc/sysconfig/m2392_disable_finddevice.xml"
 cp -f "$DEV_DIR/device_features.xml" "$PRODUCT/etc/device_features/meizu20Inf.xml"
 cp -f "$DEV_DIR/displayconfig/display_id_4630946425541686403.xml" \
       "$PRODUCT/etc/displayconfig/display_id_4630946425541686403.xml"
+cp -f "$DEV_DIR/displayconfig/display_id_4630946425541686403_pvt.xml" \
+      "$PRODUCT/etc/displayconfig/display_id_4630946425541686403_pvt.xml"
 cp -f "$DEV_DIR/displayconfig/display_id_4630946425541686403.xml" \
       "$VENDOR/etc/displayconfig/display_port_131.xml"
+cp -f "$DEV_DIR/displayconfig/display_id_4630946425541686403_pvt.xml" \
+      "$VENDOR/etc/displayconfig/display_port_131_pvt.xml"
 cp -f "$DEV_DIR/biometric_overlay/Meizu20InfBiometricOverlay.apk" \
       "$VENDOR/overlay/Meizu20InfBiometricOverlay.apk"
 
@@ -262,18 +266,27 @@ cp -f "$DEV_DIR/biometric_overlay/Meizu20InfBiometricOverlay.apk" \
 # Placed in /product/overlay (highest partition precedence per partition_order.xml, priority=2000).
 mkdir -p "$PRODUCT/overlay"
 if [ ! -f "$DEV_DIR/display_overlay/Meizu20InfDisplayFrameworkOverlay.apk" ] || \
+   [ ! -f "$DEV_DIR/display_overlay/Meizu20InfDisplayMiuiOverlay.apk" ] || \
    [ ! -f "$DEV_DIR/display_overlay/Meizu20InfDisplaySystemUIOverlay.apk" ] || \
    [ ! -f "$DEV_DIR/display_overlay/Meizu20InfDisplayPluginOverlay.apk" ] || \
    [ -n "$(find "$DEV_DIR/display_overlay/Meizu20InfDisplayFrameworkOverlay" \
+                "$DEV_DIR/display_overlay/Meizu20InfDisplayMiuiOverlay" \
                 "$DEV_DIR/display_overlay/Meizu20InfDisplaySystemUIOverlay" \
                 "$DEV_DIR/display_overlay/Meizu20InfDisplayPluginOverlay" \
-                -type f -newer "$DEV_DIR/display_overlay/Meizu20InfDisplayFrameworkOverlay.apk" 2>/dev/null)" ]; then
+                -type f -newer "$DEV_DIR/display_overlay/Meizu20InfDisplayMiuiOverlay.apk" 2>/dev/null)" ]; then
   bash "$DEV_DIR/display_overlay/build.sh"
 fi
 for ovl in Meizu20InfDisplayFrameworkOverlay.apk Meizu20InfDisplaySystemUIOverlay.apk Meizu20InfDisplayPluginOverlay.apk; do
   cp -f "$DEV_DIR/display_overlay/$ovl" "$PRODUCT/overlay/$ovl"
   chmod 0644 "$PRODUCT/overlay/$ovl"
 done
+# libmiui_runtime.so (AssetManagerNative.nativeCreateIdmapsForStaticOverlaysTargetingMiui)
+# only preloads a hardcoded whitelist of com.miui.rom overlays into Zygote Resources.getSystem();
+# /product/overlay/MiuiDefaultConfigOverlay.apk is LAST in that list (highest stacking order)
+# and is absent in haotian_os4, so installing Meizu20InfDisplayMiuiOverlay.apk under that name
+# ensures Zygote loads our V1 brightness curve & Full-Screen AOD overrides on top of MiuiFrameworkResOverlay.apk.
+cp -f "$DEV_DIR/display_overlay/Meizu20InfDisplayMiuiOverlay.apk" "$PRODUCT/overlay/MiuiDefaultConfigOverlay.apk"
+chmod 0644 "$PRODUCT/overlay/MiuiDefaultConfigOverlay.apk"
 
 # Scope stock Meizu product identity (ro.product.manufacturer=meizu, etc.) strictly
 # inside vendor.qti.camera.provider-service_64 so ArcSoft 3SAT / SuperNight / HDR /
@@ -1476,10 +1489,13 @@ if [ -d "$VENDOR/etc/permissions" ]; then
     python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/permissions/$(basename "$f")" vendor_configs_file 0644
   done
 fi
+python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/displayconfig/display_id_4630946425541686403.xml" system_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/displayconfig/display_id_4630946425541686403_pvt.xml" system_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/displayconfig" vendor_configs_file 0755
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/displayconfig/display_port_131.xml" vendor_configs_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/displayconfig/display_port_131_pvt.xml" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "overlay/Meizu20InfBiometricOverlay.apk" vendor_overlay_file 0644
-for ovl in Meizu20InfDisplayFrameworkOverlay.apk Meizu20InfDisplaySystemUIOverlay.apk Meizu20InfDisplayPluginOverlay.apk; do
+for ovl in Meizu20InfDisplayFrameworkOverlay.apk MiuiDefaultConfigOverlay.apk Meizu20InfDisplaySystemUIOverlay.apk Meizu20InfDisplayPluginOverlay.apk; do
   python3 "$EROFS_CFG" set "$WORK_BUILD" product "overlay/$ovl" system_file 0644
 done
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "bin/hw/vendor.meizu.fod_bridge" hal_fingerprint_default_exec 0755
