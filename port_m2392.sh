@@ -189,6 +189,16 @@ print("Verified system_ext manifest.xml (VNDK 33) and product compatibility_matr
 PYEOF
 
 echo "=== [4/8] Applying SM8550 cleanups, device_features.xml, and build.prop/property_contexts fixes ==="
+# The Flyme primary HAL accepts the AAC offload start, then the AirPods suspend
+# without playing. Route classic A2DP PCM through the standard Bluetooth HAL.
+BT_POLICY_DIR="$VENDOR/etc/audio/sku_kalama_qssi"
+python3 "$HERE/lib/a2dp_software_policy.py" \
+  "$BT_POLICY_DIR/audio_policy_configuration.xml" \
+  "$VENDOR/etc/bluetooth_qti_audio_policy_configuration.xml" \
+  "$BT_POLICY_DIR/audio_policy_configuration_a2dp_offload_disabled.xml"
+grep -qxF 'persist.bluetooth.a2dp_offload.disabled=false' "$VENDOR_BP"
+sed -i 's/^persist\.bluetooth\.a2dp_offload\.disabled=false$/persist.bluetooth.a2dp_offload.disabled=true/' "$VENDOR_BP"
+
 # QCRIL reads poweron_opt from its database. Apply the same migration to the
 # seed for clean installs and ship it for devices that keep /data/vendor/radio.
 QCRIL_DB_DIR="$VENDOR/etc/qcril_database"
@@ -1491,6 +1501,7 @@ if [ -d "$VENDOR/etc/permissions" ]; then
 fi
 python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/displayconfig/display_id_4630946425541686403.xml" system_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/displayconfig/display_id_4630946425541686403_pvt.xml" system_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/audio/sku_kalama_qssi/audio_policy_configuration_a2dp_offload_disabled.xml" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/displayconfig" vendor_configs_file 0755
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/displayconfig/display_port_131.xml" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/displayconfig/display_port_131_pvt.xml" vendor_configs_file 0644

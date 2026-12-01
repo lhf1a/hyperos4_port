@@ -1,5 +1,9 @@
 # 魅族 20 INFINITY（m2392）HyperOS 4 更新日志
 
+## 2026-12-01　AirPods Pro 蓝牙媒体音频
+
+- 经典蓝牙音乐默认使用 A2DP 软件编码。AirPods Pro 使用 AAC 复测，12 秒测试音正常播放。通话和低功耗蓝牙继续使用原有音频路由。
+
 ## 2026-12-01　Skyward 双系统与 HyperOS 用户 0 实测
 
 - Skyward 在 A 槽切回 HyperOS 4 后，HyperOS 挂载了物理 userdata。原先共用的用户 0 仍为 `RUNNING_LOCKED`，KeyMint 在升级解锁密钥时返回 `-38`，输入 PIN 后 System UI 重启。
