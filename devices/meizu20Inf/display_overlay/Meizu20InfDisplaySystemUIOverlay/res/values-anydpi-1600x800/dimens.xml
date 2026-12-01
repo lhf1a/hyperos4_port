@@ -3,4 +3,5 @@
     <dimen name="cut_out_center_y">43.33px</dimen>
     <dimen name="status_bar_padding_top">9px</dimen>
     <dimen name="status_bar_padding_bottom">7px</dimen>
+    <dimen name="rounded_corner_content_padding">37px</dimen>
 </resources>

@@ -7,10 +7,16 @@
          centered on y=65px (y=6..125px), replacing haotian's 169px status bar -->
     <dimen name="status_bar_height_default">126px</dimen>
     <dimen name="status_bar_height_portrait">126px</dimen>
-    <!-- Match stock Flyme mz_rounded_corner_radius = 36dp (126px @ 560dpi) -->
-    <dimen name="rounded_corner_radius">126px</dimen>
-    <dimen name="rounded_corner_radius_top">126px</dimen>
-    <dimen name="rounded_corner_radius_bottom">126px</dimen>
+    <!-- Match stock Flyme 12.5.1 m2392/mars screen corner radius = 20dp (70px @ 560dpi,
+         ~3.48mm on 511ppi 1368x3192 BOE NT37290; FrameworksResTarget_Vendor.apk and
+         FlymeLauncher TaskCornerRadius.getWindowCornerRadius() for isDeviceMars). -->
+    <dimen name="rounded_corner_radius">70px</dimen>
+    <dimen name="rounded_corner_radius_top">70px</dimen>
+    <dimen name="rounded_corner_radius_bottom">70px</dimen>
+    <!-- Physical 1368x3192 display contour with R=70px circular corners, replacing
+         haotian's 1080x2400 placeholder in DevicesAndroidOverlay.apk. DisplayShape
+         automatically scales by physicalPixelDisplaySizeRatio (2/3) in 912x2128 mode. -->
+    <string name="config_mainDisplayShape" translatable="false">M70,0 h1228 a70,70 0 0 1 70,70 v3052 a70,70 0 0 1 -70,70 h-1228 a70,70 0 0 1 -70,-70 v-3052 a70,70 0 0 1 70,-70 Z</string>
 
     <!-- Enable HyperOS 4 V1 refactored brightness policy (RefactorNitController +
          HyperOSBrightnessPolicyV1 + ManualMaxBrightnessController + RampAnimator V1),

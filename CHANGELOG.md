@@ -1,5 +1,12 @@
 # 魅族 20 INFINITY（m2392）HyperOS 4 更新日志
 
+## 2026-12-02　屏幕系统 R 角与 DisplayShape 校准
+
+- 对齐官方 Flyme 12.5.1（`FrameworksResTarget_Vendor.apk` 与 `FlymeLauncher` `TaskCornerRadius.getWindowCornerRadius()` 针对 `mars` 的 `20dp` 定义）及 `m2392` 1368×3192 @ 560dpi（511 ppi）屏幕实参：
+  - `Meizu20InfDisplayFrameworkOverlay` 将 `rounded_corner_radius` / `_top` / `_bottom` 从 `126px`（`84px` @ 912×2128）修正为 `70px`（约 3.48 mm，`47px` @ 912×2128）；
+  - 新增 1368×3192 R=70px 的 `config_mainDisplayShape` 轮廓，替换遗留的 haotian 1080×2400 占位路径；
+  - `Meizu20InfDisplaySystemUIOverlay` 将 `rounded_corner_content_padding` 从 haotian 遗留的 `89px`（`67px` @ 912×2128）调整为 `56px`（`37px` @ 912×2128），配合内置 4px 状态栏边距与 Flyme 原厂 20dp（70px）左右安全距一致。
+
 ## 2026-12-01　AirPods Pro 蓝牙媒体音频
 
 - 经典蓝牙音乐默认使用 A2DP 软件编码。AirPods Pro 使用 AAC 复测，12 秒测试音正常播放。通话和低功耗蓝牙继续使用原有音频路由。

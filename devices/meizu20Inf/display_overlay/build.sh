@@ -2,11 +2,21 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SDK_BT="/home/kanoyami/nte-ue-gradle/sdk/build-tools/35.0.1"
+if [ -n "${ANDROID_BUILD_TOOLS:-}" ] && [ -x "$ANDROID_BUILD_TOOLS/aapt2" ]; then
+  SDK_BT="$ANDROID_BUILD_TOOLS"
+elif command -v aapt2 >/dev/null 2>&1; then
+  SDK_BT="$(dirname "$(command -v aapt2)")"
+else
+  SDK_BT="/home/kanoyami/nte-ue-gradle/sdk/build-tools/35.0.1"
+fi
 AAPT2="$SDK_BT/aapt2"
 ZIPALIGN="$SDK_BT/zipalign"
 APKSIGNER="$SDK_BT/apksigner"
-ANDROID_JAR="/home/kanoyami/nte-ue-gradle/sdk/platforms/android-35/android.jar"
+if [ -n "${ANDROID_PLATFORM_JAR:-}" ] && [ -f "$ANDROID_PLATFORM_JAR" ]; then
+  ANDROID_JAR="$ANDROID_PLATFORM_JAR"
+else
+  ANDROID_JAR="/home/kanoyami/nte-ue-gradle/sdk/platforms/android-35/android.jar"
+fi
 HAOTIAN_FW_RES="$HERE/../../../../haotian_os4/fs/system/system/framework/framework-res.apk"
 HAOTIAN_MIUI_RES="$HERE/../../../../haotian_os4/fs/system_ext/framework/framework-ext-res/framework-ext-res.apk"
 if [ -f "$HAOTIAN_FW_RES" ]; then

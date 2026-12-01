@@ -5,4 +5,8 @@
     <!-- Status bar content vertical padding: band [14, 116] inside 126px status bar -> center = 65px -->
     <dimen name="status_bar_padding_top">14px</dimen>
     <dimen name="status_bar_padding_bottom">10px</dimen>
+    <!-- Status bar horizontal corner inset for m2392 R=70px corners (replaces haotian 89px;
+         paired with MiuiSystemUI 4px start/end + 2.5dp extra start -> 60..69px total,
+         matching stock Flyme 20dp=70px status bar edge margin). -->
+    <dimen name="rounded_corner_content_padding">56px</dimen>
 </resources>
