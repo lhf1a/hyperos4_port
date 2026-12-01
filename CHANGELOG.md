@@ -1,5 +1,11 @@
 # 魅族 20 INFINITY（m2392）HyperOS 4 更新日志
 
+## 2026-12-01　Skyward 双系统与 HyperOS 用户 0 实测
+
+- Skyward 在 A 槽切回 HyperOS 4 后，HyperOS 挂载了物理 userdata。原先共用的用户 0 仍为 `RUNNING_LOCKED`，KeyMint 在升级解锁密钥时返回 `-38`，输入 PIN 后 System UI 重启。
+- 整机恢复出厂设置后，HyperOS 用户 0 为 `RUNNING_UNLOCKED`，计算器成功启动，2 + 3 显示 5。该操作同时删除了 PixelOS 系统、位于物理 userdata 上的 48 GiB PixelOS 数据卷以及 KernelSU 模块。
+- HyperOS 4 的内核测试版本已验证 Apple USB-C EarPods 音乐播放和拔出后继续运行。对应内核提交为 `47681345c`，本次测试使用单独安装的 boot 镜像。
+
 ## 2026-11-29（对比 2026-11-28 首版发布）
 
 - **内核版本**：`6.18.33-android17-6-lhf1a-g8736a06ec5b5`（内置 BakaSU + SUSFS v2.4.0 Inline Hook）
