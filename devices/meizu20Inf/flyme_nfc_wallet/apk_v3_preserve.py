@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 import zipfile
 
-ZIPALIGN_BIN = "/home/kanoyami/nte-ue-gradle/sdk/build-tools/35.0.1/zipalign"
+ZIPALIGN_BIN = shutil.which("zipalign") or (os.path.join(os.environ["ANDROID_BUILD_TOOLS"], "zipalign") if "ANDROID_BUILD_TOOLS" in os.environ else "/home/kanoyami/nte-ue-gradle/sdk/build-tools/35.0.1/zipalign")
 APK_SIG_BLOCK_MAGIC = b"APK Sig Block 42"
 EOCD_SIG = b"PK\x05\x06"
 

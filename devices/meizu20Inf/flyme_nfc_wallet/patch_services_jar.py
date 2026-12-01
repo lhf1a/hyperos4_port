@@ -23,8 +23,8 @@ import zipfile
 
 from apk_v3_preserve import ZIPALIGN_BIN, dex_api_level
 
-ANDROID_JAR = "/home/kanoyami/nte-ue-gradle/sdk/platforms/android-35/android.jar"
-D8_BIN = "/home/kanoyami/nte-ue-gradle/sdk/build-tools/35.0.1/d8"
+ANDROID_JAR = os.environ.get("ANDROID_PLATFORM_JAR") or (os.path.join(os.environ["ANDROID_SDK_ROOT"], "platforms/android-35/android.jar") if "ANDROID_SDK_ROOT" in os.environ and os.path.isfile(os.path.join(os.environ["ANDROID_SDK_ROOT"], "platforms/android-35/android.jar")) else "/home/kanoyami/nte-ue-gradle/sdk/platforms/android-35/android.jar")
+D8_BIN = shutil.which("d8") or (os.path.join(os.environ["ANDROID_BUILD_TOOLS"], "d8") if "ANDROID_BUILD_TOOLS" in os.environ else "/home/kanoyami/nte-ue-gradle/sdk/build-tools/35.0.1/d8")
 
 
 def compile_java_to_dex(java_srcs, work_dir: str) -> str:
