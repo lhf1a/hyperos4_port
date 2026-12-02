@@ -48,7 +48,9 @@
 
 1. 下载带 Recovery 的线刷包（`*-Fastboot-SkywardRec.zip`）及 `.sha256` 校验文件，核对 SHA-256 一致。
 2. 将压缩包完整解压到**纯英文短路径**（例如 `C:\m2392_hyperos4\`），确保所在磁盘至少有 **15 GB** 可用空间（脚本会自动解压 `super.img.zst`）。
-3. 手机关机后按住 **音量下 + 电源键**（或电脑执行 `adb reboot bootloader`）进入 **Bootloader Fastboot 模式**（再次提醒：切勿进入 `fastbootd`）。
+3. 连接方式二选一（再次提醒：切勿进入 `fastbootd`）：
+   - **Bootloader 模式**：手机关机后按住 **音量下 + 电源键** 进入 Bootloader Fastboot 模式；
+   - **ADB 模式**：手机开机或处于 Recovery 并开启 USB 调试，直接连接电脑即可，刷机脚本会自动执行 `adb reboot bootloader` 重启到 Bootloader。
 4. 使用数据线连接电脑（优先使用主板后置 USB 接口；Windows 若设备管理器显示黄色感叹号，请先安装 Android / 高通 Fastboot 驱动）。
 5. 运行对应系统的刷机脚本：
    - **Windows**：双击运行 `flash_windows.bat`。
