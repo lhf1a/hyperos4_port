@@ -189,15 +189,16 @@ print("Verified system_ext manifest.xml (VNDK 33) and product compatibility_matr
 PYEOF
 
 echo "=== [4/8] Applying SM8550 cleanups, device_features.xml, and build.prop/property_contexts fixes ==="
-# The Flyme primary HAL accepts the AAC offload start, then the AirPods suspend
-# without playing. Route classic A2DP PCM through the standard Bluetooth HAL.
-BT_POLICY_DIR="$VENDOR/etc/audio/sku_kalama_qssi"
-python3 "$HERE/lib/a2dp_software_policy.py" \
-  "$BT_POLICY_DIR/audio_policy_configuration.xml" \
-  "$VENDOR/etc/bluetooth_qti_audio_policy_configuration.xml" \
-  "$BT_POLICY_DIR/audio_policy_configuration_a2dp_offload_disabled.xml"
+# Keep Flyme 12.5.1 stock A2DP hardware offload (kernel SLIMbus qcom-ngd-ctrl
+# fixes QTI ADSP PUSH/PULL protocol + FL bit so offload streams play cleanly).
 grep -qxF 'persist.bluetooth.a2dp_offload.disabled=false' "$VENDOR_BP"
-sed -i 's/^persist\.bluetooth\.a2dp_offload\.disabled=false$/persist.bluetooth.a2dp_offload.disabled=true/' "$VENDOR_BP"
+
+# Patch Flyme audio.primary.kalama.so XjAudioDevice constructor so non-flyme
+# ro.build.user ("builder") does not trigger cts_on/MMITest fallback (which
+# breaks USB-C audio with ACDB Error[19] and downgrades speaker tuning).
+python3 "$HERE/lib/patch_audio_hal_xj.py" \
+  "$VENDOR/lib64/hw/audio.primary.kalama.so" \
+  "$VENDOR/lib/hw/audio.primary.kalama.so"
 
 # QCRIL reads poweron_opt from its database. Apply the same migration to the
 # seed for clean installs and ship it for devices that keep /data/vendor/radio.
@@ -290,6 +291,18 @@ for ovl in Meizu20InfDisplayFrameworkOverlay.apk Meizu20InfDisplaySystemUIOverla
   cp -f "$DEV_DIR/display_overlay/$ovl" "$PRODUCT/overlay/$ovl"
   chmod 0644 "$PRODUCT/overlay/$ovl"
 done
+
+# Static RRO for com.miui.misound: add android:defaultValue="none" on effect_selection
+# DropDownPreference so HeadsetSettingsActivity ("More settings" for USB audio) does
+# not crash with NullPointerException when both Dolby DAX and Dirac/MiSound vendor
+# effects are absent on m2392.
+if [ ! -f "$DEV_DIR/misound_overlay/Meizu20InfMiSoundOverlay.apk" ] || \
+   [ -n "$(find "$DEV_DIR/misound_overlay/Meizu20InfMiSoundOverlay" \
+                -type f -newer "$DEV_DIR/misound_overlay/Meizu20InfMiSoundOverlay.apk" 2>/dev/null)" ]; then
+  bash "$DEV_DIR/misound_overlay/build.sh"
+fi
+cp -f "$DEV_DIR/misound_overlay/Meizu20InfMiSoundOverlay.apk" "$PRODUCT/overlay/Meizu20InfMiSoundOverlay.apk"
+chmod 0644 "$PRODUCT/overlay/Meizu20InfMiSoundOverlay.apk"
 # libmiui_runtime.so (AssetManagerNative.nativeCreateIdmapsForStaticOverlaysTargetingMiui)
 # only preloads a hardcoded whitelist of com.miui.rom overlays into Zygote Resources.getSystem();
 # /product/overlay/MiuiDefaultConfigOverlay.apk is LAST in that list (highest stacking order)
@@ -1501,12 +1514,11 @@ if [ -d "$VENDOR/etc/permissions" ]; then
 fi
 python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/displayconfig/display_id_4630946425541686403.xml" system_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/displayconfig/display_id_4630946425541686403_pvt.xml" system_file 0644
-python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/audio/sku_kalama_qssi/audio_policy_configuration_a2dp_offload_disabled.xml" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/displayconfig" vendor_configs_file 0755
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/displayconfig/display_port_131.xml" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/displayconfig/display_port_131_pvt.xml" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "overlay/Meizu20InfBiometricOverlay.apk" vendor_overlay_file 0644
-for ovl in Meizu20InfDisplayFrameworkOverlay.apk MiuiDefaultConfigOverlay.apk Meizu20InfDisplaySystemUIOverlay.apk Meizu20InfDisplayPluginOverlay.apk; do
+for ovl in Meizu20InfDisplayFrameworkOverlay.apk MiuiDefaultConfigOverlay.apk Meizu20InfDisplaySystemUIOverlay.apk Meizu20InfDisplayPluginOverlay.apk Meizu20InfMiSoundOverlay.apk; do
   python3 "$EROFS_CFG" set "$WORK_BUILD" product "overlay/$ovl" system_file 0644
 done
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "bin/hw/vendor.meizu.fod_bridge" hal_fingerprint_default_exec 0755
