@@ -200,6 +200,31 @@ python3 "$HERE/lib/patch_audio_hal_xj.py" \
   "$VENDOR/lib64/hw/audio.primary.kalama.so" \
   "$VENDOR/lib/hw/audio.primary.kalama.so"
 
+# Strip unsupported QTI audio-coupled haptics mixPort ("haptics output" /
+# AUDIO_CHANNEL_OUT_STEREO_HAPTIC_A) from vendor audio policy configs.
+# m2392 uses a dedicated I2C linear motor rather than CODEC_DMA-LPAIF_RXTX-RX-6;
+# libar-pal.so aborts (SIGABRT) in SessionAlsaUtils::open whenever GMS/system
+# opens a haptic-coupled track, triggering ADSP NOC_error crash loops and audio loss.
+python3 - "$VENDOR/etc/audio/sku_kalama/audio_policy_configuration.xml" \
+          "$VENDOR/etc/audio/sku_kalama_qssi/audio_policy_configuration.xml" <<'PYEOF'
+from pathlib import Path
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+mixport_re = re.compile(r'[ \t]*<mixPort\s+name="haptics output"[^>]*>.*?</mixPort>\r?\n?', re.DOTALL)
+for arg in sys.argv[1:]:
+    path = Path(arg)
+    text = path.read_text()
+    new_text, n = mixport_re.subn("", text)
+    assert n == 1, f"Expected 1 haptics output mixPort in {path}, removed {n}"
+    new_text = new_text.replace(",haptics output", "").replace("haptics output,", "")
+    assert "haptics output" not in new_text and "STEREO_HAPTIC" not in new_text, f"Residual haptics output in {path}"
+    ET.fromstring(new_text)
+    path.write_text(new_text)
+    print(f"Stripped unsupported haptics output mixPort from {path}")
+PYEOF
+
 # QCRIL reads poweron_opt from its database. Apply the same migration to the
 # seed for clean installs and ship it for devices that keep /data/vendor/radio.
 QCRIL_DB_DIR="$VENDOR/etc/qcril_database"
