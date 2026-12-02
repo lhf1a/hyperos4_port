@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.xiaomi.finddevice"
-    android:versionCode="26000001"
-    android:versionName="26.0.1-m2392-stub">
+    android:versionCode="26000002"
+    android:versionName="26.0.2-m2392-stub">
 
     <uses-sdk
         android:minSdkVersion="33"
         android:targetSdkVersion="35" />
+
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -17,6 +19,12 @@
         <provider
             android:name="com.xiaomi.finddevice.v2.FindDeviceStatusManagerProvider"
             android:authorities="com.xiaomi.finddevice.provider"
+            android:directBootAware="true"
+            android:exported="true" />
+
+        <provider
+            android:name="com.xiaomi.finddevice.v2.devicecredential.CloudIdProvider"
+            android:authorities="com.xiaomi.cloud.cloudidprovider"
             android:directBootAware="true"
             android:exported="true" />
 
