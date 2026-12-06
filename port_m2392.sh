@@ -19,7 +19,29 @@ INCLUDE_SU_MANAGER="${INCLUDE_SU_MANAGER:-0}"
 SU_MANAGER_APK="${SU_MANAGER_APK:-$WS/work/downloads/bakasu/BakaSU-arm64-v8a-release.apk}"
 SU_MANAGER_PKG="${SU_MANAGER_PKG:-com.resukisu.resukisu}"
 SU_MANAGER_NAME="${SU_MANAGER_NAME:-BakaSU}"
-ENABLE_EARLY_ADB="${ENABLE_EARLY_ADB:-1}"
+ENABLE_EARLY_ADB="${ENABLE_EARLY_ADB:-0}"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --profile)
+      [ "$#" -ge 2 ] || { echo "ERROR: --profile requires an argument (prod | dev)" >&2; exit 2; }
+      case "$2" in
+        prod) ENABLE_EARLY_ADB=0 ;;
+        dev)  ENABLE_EARLY_ADB=1 ;;
+        *)    echo "ERROR: invalid --profile '$2' (expected: prod | dev)" >&2; exit 2 ;;
+      esac
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: $(basename "$0") [--profile prod|dev]"
+      exit 0
+      ;;
+    *)
+      echo "ERROR: unknown option: $1" >&2
+      exit 2
+      ;;
+  esac
+done
 
 DEV_DIR="$HERE/devices/meizu20Inf"
 FIXES="$HERE/fixes"
