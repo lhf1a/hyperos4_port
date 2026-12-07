@@ -20,6 +20,7 @@ SU_MANAGER_APK="${SU_MANAGER_APK:-$WS/work/downloads/bakasu/BakaSU-arm64-v8a-rel
 SU_MANAGER_PKG="${SU_MANAGER_PKG:-com.resukisu.resukisu}"
 SU_MANAGER_NAME="${SU_MANAGER_NAME:-BakaSU}"
 ENABLE_EARLY_ADB="${ENABLE_EARLY_ADB:-0}"
+ENABLE_MILLET="${ENABLE_MILLET:-1}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -32,8 +33,16 @@ while [ "$#" -gt 0 ]; do
       esac
       shift 2
       ;;
+    --millet)
+      ENABLE_MILLET=1
+      shift
+      ;;
+    --no-millet)
+      ENABLE_MILLET=0
+      shift
+      ;;
     -h|--help)
-      echo "Usage: $(basename "$0") [--profile prod|dev]"
+      echo "Usage: $(basename "$0") [--profile prod|dev] [--millet|--no-millet]"
       exit 0
       ;;
     *)
@@ -1178,7 +1187,7 @@ PYEOF
 # - millet_monitor (requires Xiaomi OOT NETLINK_MILLET absent on mainline 6.18)
 # - nfc_hal_service (ST NFC HAL; m2392 uses NXP nqnfc_2_0_hal_service)
 # - vendor.biomertics.face-hal-1-0-default (replaced by AIDL V3 vendor.meizu.face_bridge)
-python3 - "$VENDOR/etc/init/hw/init.qcom.rc" "$SYSEXT/etc/init/init.launch_boost.rc" "$SYSEXT/etc/init/init.milletmonitor.rc" "$VENDOR/etc/init/android.hardware.nfc@1.2-service-st.rc" "$VENDOR/etc/init/vendor.xingji.hardware.biometrics.face@1.0-service.rc" <<'PYEOF'
+ENABLE_MILLET="$ENABLE_MILLET" python3 - "$VENDOR/etc/init/hw/init.qcom.rc" "$SYSEXT/etc/init/init.launch_boost.rc" "$SYSEXT/etc/init/init.milletmonitor.rc" "$VENDOR/etc/init/android.hardware.nfc@1.2-service-st.rc" "$VENDOR/etc/init/vendor.xingji.hardware.biometrics.face@1.0-service.rc" <<'PYEOF'
 import sys
 
 def disable_service(path, svc_name):
@@ -1221,7 +1230,11 @@ def disable_service(path, svc_name):
 
 disable_service(sys.argv[1], "vendor.qrtr-ns")
 disable_service(sys.argv[2], "iorapd")
-disable_service(sys.argv[3], "millet_monitor")
+import os
+if os.environ.get("ENABLE_MILLET", "1") != "1":
+    disable_service(sys.argv[3], "millet_monitor")
+else:
+    print(f"Keeping millet_monitor enabled in {sys.argv[3]} (ENABLE_MILLET=1).")
 disable_service(sys.argv[4], "nfc_hal_service")
 disable_service(sys.argv[5], "vendor.biomertics.face-hal-1-0-default")
 PYEOF
@@ -1498,6 +1511,17 @@ sed -i '/^import[[:space:]]/d' "$ODM_BP"
 
 { printf '\n'; cat "$FIXES/system.build.prop"; } >> "$SYS_BP"
 { printf '\n'; cat "$FIXES/system_ext.build.prop"; } >> "$SYSEXT_BP"
+if [ "$ENABLE_MILLET" = "1" ]; then
+  cat >> "$SYSEXT_BP" <<'MILLETP'
+# Enable HyperOS Millet kernel freezer monitor (CONFIG_MILLET=y, NETLINK_MILLET=31)
+persist.sys.powmillet.enable=true
+MILLETP
+else
+  cat >> "$SYSEXT_BP" <<'MILLETP'
+# Disable Xiaomi OOT millet kernel freezer monitor (ENABLE_MILLET=0)
+persist.sys.powmillet.enable=false
+MILLETP
+fi
 { printf '\n'; cat "$FIXES/product.build.prop"; } >> "$PROD_BP"
 { printf '\n'; cat "$FIXES/vendor.build.prop"; } >> "$VENDOR_BP"
 if [ "$ENABLE_EARLY_ADB" = "1" ]; then
