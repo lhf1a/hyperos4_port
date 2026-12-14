@@ -181,6 +181,44 @@ def patch_stub_smali(smali_path: str) -> None:
         f.write(text)
 
 
+def patch_fod_quick_open(smali_dir: str) -> None:
+    """Disable the owner user's post-unlock radial menu at sensor init, not per touch."""
+    path = os.path.join(smali_dir, "com/android/server/biometrics/sensors/fingerprint",
+                        "FingerprintServiceInjectorStubImpl.smali")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    # Both HIDL and AIDL call this method. Reuse its resolver (v0) before
+    # MIUI initializes v1-v3 for its separate miui_keyguard preference.
+    start = text.index(".method public initRecordFeature(Landroid/content/Context;)V\n")
+    end = text.index(".end method", start)
+    anchor = '    move-result-object v0\n\n    const-string/jumbo v1, "miui_keyguard"'
+    pos = text.index(anchor, start, end) + len("    move-result-object v0\n")
+    if ".registers 6\n" not in text[start:pos] or '"fod_quick_open"' in text[start:end]:
+        raise ValueError("Unexpected fingerprint settings initialization")
+    # SystemUI reads Secure.fod_quick_open for user 0, default 1. Handle
+    # both clean installs and upgrades. A provider error must not block FOD.
+    block = """
+    :try_start_m2392_quick_open
+    const-string/jumbo v1, "fod_quick_open"
+    const/4 v2, 0x1
+    const/4 v3, 0x0
+    invoke-static {v0, v1, v2, v3}, Landroid/provider/Settings$Secure;->getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I
+    move-result v2
+    if-eqz v2, :m2392_quick_open_done
+    invoke-static {v0, v1, v3, v3}, Landroid/provider/Settings$Secure;->putIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)Z
+    :try_end_m2392_quick_open
+    .catch Ljava/lang/RuntimeException; {:try_start_m2392_quick_open .. :try_end_m2392_quick_open} :catch_m2392_quick_open
+    goto :m2392_quick_open_done
+
+    :catch_m2392_quick_open
+    move-exception v1
+
+    :m2392_quick_open_done
+"""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text[:pos] + block + text[pos:])
+
+
 def patch_shortcut_actions_smali(smali_path: str) -> None:
     """Route HyperOS double-click power wallet shortcuts ('launch_QAW_wallet' and
     'mi_pay') to FlymePay's quick-pay swipe screen (com.meizu.mznfcpay.SHOW_PAY_PAGE_ACTION)."""
@@ -398,6 +436,7 @@ def main() -> None:
             "com/miui/server/input/util/ShortCutActionsUtils.smali",
         )
         patch_shortcut_actions_smali(shortcut_smali)
+        patch_fod_quick_open(smali_dir)
 
         patched_dex = os.path.join(tmp, "patched_classes.dex")
         patched_dex2 = os.path.join(tmp, "patched_classes2.dex")
