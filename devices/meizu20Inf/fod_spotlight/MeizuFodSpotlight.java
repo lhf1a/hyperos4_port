@@ -314,7 +314,7 @@ public final class MeizuFodSpotlight {
         return alpha;
     }
 
-    // Keep the CPU awake during optical capture without waking the wallpaper on AOD.
+    // Keep the CPU awake through capture. The display wake follows the dim transaction.
     private static void holdWakeLock(boolean hold) {
         try {
             if (hold) {
@@ -394,20 +394,22 @@ public final class MeizuFodSpotlight {
         notifyBridge(FOD_FINISH, sVisibleGeneration, -1, false);
     }
 
-    private static void wakeDisplayIfOff() {
-        if (readSysfsInt(PANEL_PATH, 1) != 0) {
+    private static void wakeDisplayForCapture(boolean doze) {
+        // In DOZE_SUSPEND the panel can be on while scanout is stopped.
+        // Request refresh after submitting the dim frame, not on FINGER_DOWN.
+        if ((!doze && readSysfsInt(PANEL_PATH, 1) != 0) || readSysfsInt(PRESS_PATH, 0) != 1) {
             return;
         }
         try {
             Context ctx = getSystemContext();
             if (ctx == null) return;
             PowerManager pm = ctx.getSystemService(PowerManager.class);
-            if (pm == null) return;
+            if (pm == null || pm.isInteractive()) return;
             Method wakeUp = PowerManager.class.getMethod(
                     "wakeUp", long.class, int.class, String.class);
             wakeUp.invoke(pm, SystemClock.uptimeMillis(), 0, "meizu_fod");
         } catch (Throwable t) {
-            Log.w(TAG, "wakeDisplayIfOff failed", t);
+            Log.w(TAG, "wakeDisplayForCapture failed", t);
         }
     }
 
@@ -491,7 +493,7 @@ public final class MeizuFodSpotlight {
             tx.apply();
         }
         sVisibleGeneration = gen;
-        if (panelOff) wakeDisplayIfOff();
+        if (panelOff || doze) wakeDisplayForCapture(doze);
     }
 
     private static void runLoop() {

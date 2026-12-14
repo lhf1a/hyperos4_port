@@ -137,6 +137,9 @@ static const int32_t kOverlayTimeoutMs   = 180;
 static const int32_t kHbmSettleNormalMs  = 35;
 static const int32_t kHbmSettleAodMs     = 160;
 static const int32_t kPressWatchdogMs    = 1500;
+// goodix_meizu_normal_event drops five BTN_TOUCH frames on LP exit
+// (21 ms measured). Bound the gap even if no further evdev events arrive.
+static const int32_t kLpHandoffMs        = 48;
 
 // ============================================================================
 // Sysfs & Time Utilities
@@ -493,8 +496,17 @@ static bool fodWaitLocked(uint64_t gen, int32_t ms, bool untilReady = false) {
 }
 
 static int32_t postCommitMs(int32_t frameMs, bool doze) {
-    // SF has latched the transaction, but the panel still needs scanout time.
-    return doze ? std::clamp(frameMs + 4, 34, 48) : std::clamp(frameMs * 3 / 4, 6, 12);
+    // A commit is not a present fence. Give the AOD mask two more
+    // scanout periods before the panel's direct global-HBM command.
+    const int32_t first = std::clamp(frameMs + 4, 34, 48);
+    return doze ? first + 2 * frameMs : std::clamp(frameMs * 3 / 4, 6, 12);
+}
+
+static int32_t captureSettleMs(int32_t frameMs, bool doze, bool panelOff, int mode) {
+    // Move the time, do not add latency. frameMs was validated in [5,34],
+    // leaving at least 92 ms after HBM. A cold wake has its own guard.
+    if (doze && !panelOff) return kHbmSettleAodMs - 2 * frameMs;
+    return (mode == 2 || doze) ? kHbmSettleAodMs : kHbmSettleNormalMs;
 }
 
 static int32_t postHbmOffMs(int32_t frameMs, bool doze, bool success) {
@@ -534,7 +546,7 @@ static void fodCaptureLocked(uint64_t gen) {
     gFod.hbmOn = enabled;
     if (!enabled || !fodCurrentLocked(gen)) return;
 
-    int32_t settle = (mode == 2 || gFod.doze) ? kHbmSettleAodMs : kHbmSettleNormalMs;
+    int32_t settle = captureSettleMs(gFod.frameMs, gFod.doze, panelOff, mode);
     pthread_mutex_unlock(&gFod.lock);
     bool ready = xjsdSend(XJSD_UI_READY);
     pthread_mutex_lock(&gFod.lock);
@@ -630,6 +642,17 @@ struct TouchSlot {
     int32_t y;
 };
 
+static bool fodDozeCaptureInFlight() {
+    pthread_mutex_lock(&gFod.lock);
+    // Waking for the dim frame can move the LP -> MT changeover into
+    // the pre-HBM guard or sensor settle. Keep the same committed press;
+    // key-only lifts still end immediately in evdevMonitorThread.
+    const bool active = gFod.doze && gFod.frameMs > 0 &&
+                        fodCurrentLocked(gFod.captureGen);
+    pthread_mutex_unlock(&gFod.lock);
+    return active;
+}
+
 static void *evdevMonitorThread(void *) {
     ALOGI("Goodix evdev monitor thread started");
     for (;;) {
@@ -649,13 +672,29 @@ static void *evdevMonitorThread(void *) {
         bool keyFodEdgeDown = false;
         bool coordFodDown = false;
         bool reportedDown = false;
+        bool keyFodEdgeUp = false;
+        uint32_t startedSlots = 0; // new tracking IDs in this SYN_REPORT only
+        int64_t handoffUntil = 0;
 
         struct pollfd pfd;
         pfd.fd = fd;
         pfd.events = POLLIN;
 
         for (;;) {
-            int prc = poll(&pfd, 1, -1);
+            int timeout = -1;
+            if (handoffUntil) {
+                const int64_t left = handoffUntil - nowMonotonicMs();
+                if (left <= 0) {
+                    fodSetFingerPressed(false);
+                    reportedDown = coordFodDown = false;
+                    for (auto &slot : slots) slot.active = false;
+                    handoffUntil = 0;
+                } else {
+                    timeout = static_cast<int>(left);
+                }
+            }
+            int prc = poll(&pfd, 1, timeout);
+            if (prc == 0) continue; // expire against the original monotonic deadline
             if (prc < 0) {
                 if (errno == EINTR) continue;
                 ALOGW("evdev poll error: %s", strerror(errno));
@@ -681,15 +720,16 @@ static void *evdevMonitorThread(void *) {
                     if (ev.code == kKeyMeizuFod) {
                         bool down = (ev.value != 0);
                         if (down && !keyFodDown) {
+                            if (handoffUntil) {
+                                // An actual new LP press must get its own generation.
+                                fodSetFingerPressed(false);
+                                reportedDown = coordFodDown = false;
+                                handoffUntil = 0;
+                            }
                             keyFodEdgeDown = true;
                         }
+                        if (!down && keyFodDown) keyFodEdgeUp = true;
                         keyFodDown = down;
-                        // In LP/AOD mode (goodix_meizu_lp_event), FOD lift (0x55)
-                        // emits only EV_KEY 0x272=0 without BTN_TOUCH=0 or
-                        // ABS_MT_TRACKING_ID=-1; clear stale LP slot state.
-                        if (!down && !btnTouchDown) {
-                            for (int s = 0; s < 16; s++) slots[s].active = false;
-                        }
                     } else if (ev.code == BTN_TOUCH) {
                         btnTouchDown = (ev.value != 0);
                         if (!btnTouchDown) {
@@ -701,18 +741,29 @@ static void *evdevMonitorThread(void *) {
                         if (ev.value >= 0 && ev.value < 16) curSlot = ev.value;
                     } else if (ev.code == ABS_MT_TRACKING_ID) {
                         slots[curSlot].active = (ev.value >= 0);
+                        if (ev.value >= 0) startedSlots |= 1u << curSlot;
                     } else if (ev.code == ABS_MT_POSITION_X) {
                         slots[curSlot].x = (int32_t)(((int64_t)ev.value * kScreenW) / (maxX + 1));
                     } else if (ev.code == ABS_MT_POSITION_Y) {
                         slots[curSlot].y = (int32_t)(((int64_t)ev.value * kScreenH) / (maxY + 1));
                     }
                 } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
-                    // Only evaluate MT coordinates when BTN_TOUCH is active
-                    // (normal awake touch). In LP/AOD mode BTN_TOUCH is never
-                    // emitted, so LP FOD is governed strictly by key 0x272
-                    // (which mz_gesture_ts cleanly gates via BIT 31 in pocket).
+                    // On resume the LP slot can end and a *new* normal MT slot
+                    // start in the same frame as 0x272 UP, before BTN_TOUCH.
+                    // Never keep a stale LP slot on a genuine key-only lift.
+                    if (keyFodEdgeUp && !keyFodDown && !btnTouchDown) {
+                        const bool transfer = reportedDown && startedSlots &&
+                                              fodDozeCaptureInFlight();
+                        for (int s = 0; s < 16; ++s) {
+                            if (!transfer || !(startedSlots & (1u << s))) slots[s].active = false;
+                        }
+                        handoffUntil = transfer ? nowMonotonicMs() + kLpHandoffMs : 0;
+                    }
+                    keyFodEdgeUp = false;
+                    startedSlots = 0;
+                    if (btnTouchDown || keyFodDown) handoffUntil = 0;
                     bool inZone = false;
-                    if (btnTouchDown) {
+                    if (btnTouchDown || handoffUntil) {
                         int32_t r2Thresh = coordFodDown ? kFodExitR2 : kFodEnterR2;
                         for (int s = 0; s < 16; s++) {
                             if (!slots[s].active) continue;
@@ -725,6 +776,7 @@ static void *evdevMonitorThread(void *) {
                         }
                     }
 
+                    if (!inZone) handoffUntil = 0;
                     coordFodDown = inZone;
                     bool nowDown = keyFodDown || coordFodDown;
                     if (nowDown != reportedDown || (keyFodEdgeDown && nowDown)) {

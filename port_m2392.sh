@@ -1072,6 +1072,10 @@ cat > "$VENDOR/etc/vintf/manifest/vendor.qti.hardware.vibrator.service.xml" <<'X
 </manifest>
 XMLEOF
 
+# Do not enable Goodix per-capture dumps on post-fs-data. Only edit staged vendor.
+sed -i -E 's/^([[:space:]]*setprop[[:space:]]+persist\.vendor\.goodix\.dump_data[[:space:]]+)1([[:space:]]*)$/\10\2/' "$VENDOR/etc/init/hw/init.xingji.rc"
+grep -Eq '^[[:space:]]*setprop[[:space:]]+persist\.vendor\.goodix\.dump_data[[:space:]]+0[[:space:]]*$' "$VENDOR/etc/init/hw/init.xingji.rc" || { echo "Unexpected Goodix dump directive" >&2; exit 1; }
+
 # Install Meizu 20 Inf (GW9628 + NT37290_BOE Global HBM) <-> HyperOS 4 Optical FOD Bridge HAL
 if [ ! -x "$DEV_DIR/fod_bridge/vendor.meizu.fod_bridge" ] || \
    [ "$DEV_DIR/fod_bridge/vendor_meizu_fod_bridge.cpp" -nt "$DEV_DIR/fod_bridge/vendor.meizu.fod_bridge" ]; then
