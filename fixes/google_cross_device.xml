@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<config>
+    <feature name="com.google.android.feature.GOOGLE_BUILD" />
+    <feature name="com.google.android.feature.GOOGLE_EXPERIENCE" />
+    <feature name="com.google.android.feature.SERVICES_UPDATER" />
+    <feature name="com.google.android.feature.EXCHANGE_6_2" />
+
+    <allow-in-power-save package="com.google.ambient.streaming" />
+    <allow-in-data-usage-save package="com.google.ambient.streaming" />
+    <bg-restriction-exemption package="com.google.ambient.streaming" />
+
+    <install-in-user-type package="com.google.ambient.streaming">
+        <install-in user-type="FULL" />
+    </install-in-user-type>
+</config>

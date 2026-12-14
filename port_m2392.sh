@@ -18,7 +18,12 @@ OUT_PARTS="$OUT/partitions"
 INCLUDE_SU_MANAGER="${INCLUDE_SU_MANAGER:-0}"
 SU_MANAGER_APK="${SU_MANAGER_APK:-$WS/work/downloads/bakasu/BakaSU-arm64-v8a-release.apk}"
 SU_MANAGER_PKG="${SU_MANAGER_PKG:-com.resukisu.resukisu}"
-SU_MANAGER_NAME="${SU_MANAGER_NAME:-BakaSU}"
+SU_MANAGER_NAME="${SU_MANAGER_NAME:-${SU_MANAGER_PKG}-1}"
+INCLUDE_KSU_MODULES="${INCLUDE_KSU_MODULES:-$INCLUDE_SU_MANAGER}"
+KSU_MODULE_DIR="${KSU_MODULE_DIR:-$WS/work/pixelos17_port/inputs/ksu}"
+KEYBOX_XML="${KEYBOX_XML:-$WS/work/keybox/keybox.nocmt.xml}"
+INCLUDE_AMBIENT_STREAMING="${INCLUDE_AMBIENT_STREAMING:-1}"
+AMBIENT_STREAMING_DIR="${AMBIENT_STREAMING_DIR:-$WS/work/pixelos17_port/inputs/ambient_streaming}"
 ENABLE_EARLY_ADB="${ENABLE_EARLY_ADB:-0}"
 ENABLE_MILLET="${ENABLE_MILLET:-1}"
 
@@ -41,8 +46,24 @@ while [ "$#" -gt 0 ]; do
       ENABLE_MILLET=0
       shift
       ;;
+    --with-ksu-modules)
+      INCLUDE_KSU_MODULES=1
+      shift
+      ;;
+    --no-ksu-modules)
+      INCLUDE_KSU_MODULES=0
+      shift
+      ;;
+    --with-ambient-streaming)
+      INCLUDE_AMBIENT_STREAMING=1
+      shift
+      ;;
+    --no-ambient-streaming)
+      INCLUDE_AMBIENT_STREAMING=0
+      shift
+      ;;
     -h|--help)
-      echo "Usage: $(basename "$0") [--profile prod|dev] [--millet|--no-millet]"
+      echo "Usage: $(basename "$0") [--profile prod|dev] [--millet|--no-millet] [--with-ksu-modules|--no-ksu-modules] [--with-ambient-streaming|--no-ambient-streaming]"
       exit 0
       ;;
     *)
@@ -383,6 +404,26 @@ if ! readelf -d "$CAM_PROV_BIN" | grep -q '\[libmeizu_cam_prop\.so\]'; then
   chmod 0755 "$CAM_PROV_BIN"
 fi
 
+# Fix NULL-pointer dereference in /vendor/lib64/vd6281_camx.so STALS_Init()
+# (ported from PixelOS 17 m2392): when /dev/vd6281 is absent, mainRoutine()
+# passes pClient=NULL (x1=0) and STALS_Init() crashes vendor.qti.camera.provider.
+# Replace the NOP at 0xa990 (after `cbz x2, 0xa9bc`) with `cbz x1, 0xa9bc`.
+python3 - "$VENDOR/lib64/vd6281_camx.so" <<'PYEOF'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+data = bytearray(p.read_bytes())
+assert len(data) > 0xa994, f"Unexpected {p} size: {len(data)}"
+assert bytes(data[0xa98c:0xa990]) == b"\x82\x01\x00\xb4", f"Unexpected insn at 0xa98c in {p}"
+if bytes(data[0xa990:0xa994]) != b"\x61\x01\x00\xb4":
+    assert bytes(data[0xa990:0xa994]) == b"\x1f\x20\x03\xd5", f"Unexpected insn at 0xa990 in {p}"
+    data[0xa990:0xa994] = b"\x61\x01\x00\xb4"
+    p.write_bytes(bytes(data))
+    print(f"Patched {p}: STALS_Init() NULL pClient guard.")
+else:
+    print(f"Already patched {p}: STALS_Init() NULL pClient guard.")
+PYEOF
+
 # Replace 64-bit-only haotian LyraSdkSpp with dual-ABI (arm64-v8a + armeabi-v7a) APK
 # so 32-bit com.android.phone loads continuity_sdk_app without NoClassDefFoundError
 cp -f "$WS/work/ref/build_local_hyperos/common_files/LyraSdkSpp/LyraSdkSpp.apk" \
@@ -398,8 +439,19 @@ cp -f "$WS/work/ref/build_local_hyperos/common_files/NQNfcNci/NQNfcNci.apk" \
 
 # Optional SU Manager preinstall into /product/data-app (auto-installed into /data/app on first boot,
 # required so BakaSU throne_tracker recognizes the manager under /data/app and user can upgrade/uninstall it).
+# Note: HyperOS PreinstallApp copies /product/data-app/<name>/<name>.apk -> /data/app/<name>/base.apk,
+# while BakaSU/KernelSU get_pkg_from_apk_path() extracts the package name from "<pkg>-<suffix>" before
+# the first '-' in the parent directory of base.apk. Therefore <name> must be "<pkg>-<suffix>" (e.g.
+# com.resukisu.resukisu-1), otherwise first boot fails with "Failed to get package name from apk path".
 if [ "$INCLUDE_SU_MANAGER" = "1" ]; then
   [ -f "$SU_MANAGER_APK" ] || { echo "ERROR: INCLUDE_SU_MANAGER=1 but missing APK: $SU_MANAGER_APK" >&2; exit 1; }
+  case "$SU_MANAGER_NAME" in
+    "${SU_MANAGER_PKG}-"*) ;;
+    *)
+      echo "ERROR: SU_MANAGER_NAME ('$SU_MANAGER_NAME') must start with '${SU_MANAGER_PKG}-' so /data/app/$SU_MANAGER_NAME/base.apk is parseable by BakaSU throne_tracker." >&2
+      exit 1
+      ;;
+  esac
   echo "  preinstalling $SU_MANAGER_NAME ($SU_MANAGER_PKG) -> /product/data-app/$SU_MANAGER_NAME/$SU_MANAGER_NAME.apk ..."
   mkdir -p "$PRODUCT/data-app/$SU_MANAGER_NAME"
   cp -f "$SU_MANAGER_APK" "$PRODUCT/data-app/$SU_MANAGER_NAME/$SU_MANAGER_NAME.apk"
@@ -426,6 +478,166 @@ with open(xml_path, "w", encoding="utf-8") as f:
 print(f"Registered {pkg} -> {apk_path} in removable_apk_info.xml")
 PYEOF
   fi
+fi
+
+# Native Google Cross-Device Services / Nearby / Quick Share / Task Handoff / App Cast
+# Built directly into /product (works in both --root and --nonroot builds without any KSU module).
+if [ "$INCLUDE_AMBIENT_STREAMING" = "1" ]; then
+  [ -f "$AMBIENT_STREAMING_DIR/base.apk" ] || {
+    echo "ERROR: INCLUDE_AMBIENT_STREAMING=1 but missing $AMBIENT_STREAMING_DIR/base.apk (pass --no-ambient-streaming to skip)" >&2
+    exit 1
+  }
+  echo "  integrating native Google Cross-Device Services (com.google.ambient.streaming) -> /product ..."
+  mkdir -p \
+    "$PRODUCT/priv-app/AmbientStreaming" \
+    "$PRODUCT/etc/permissions" \
+    "$PRODUCT/etc/sysconfig" \
+    "$PRODUCT/etc/default-permissions"
+  cp -f "$AMBIENT_STREAMING_DIR"/*.apk "$PRODUCT/priv-app/AmbientStreaming/"
+  chmod 0755 "$PRODUCT/priv-app/AmbientStreaming"
+  chmod 0644 "$PRODUCT/priv-app/AmbientStreaming"/*.apk
+  cp -f "$FIXES/privapp-permissions-ambient-streaming.xml" \
+        "$PRODUCT/etc/permissions/privapp-permissions-ambient-streaming.xml"
+  cp -f "$FIXES/google_cross_device.xml" \
+        "$PRODUCT/etc/sysconfig/google_cross_device.xml"
+  cp -f "$FIXES/default-permissions-ambient-streaming.xml" \
+        "$PRODUCT/etc/default-permissions/default-permissions-ambient-streaming.xml"
+  chmod 0644 \
+    "$PRODUCT/etc/permissions/privapp-permissions-ambient-streaming.xml" \
+    "$PRODUCT/etc/sysconfig/google_cross_device.xml" \
+    "$PRODUCT/etc/default-permissions/default-permissions-ambient-streaming.xml"
+  if [ -f "$SYSEXT/etc/sysconfig/power-save-conf.xml" ]; then
+    python3 - "$SYSEXT/etc/sysconfig/power-save-conf.xml" <<'PYEOF'
+import sys
+p = sys.argv[1]
+entry = '    <allow-in-power-save package="com.google.ambient.streaming"/>\n'
+with open(p, "r", encoding="utf-8") as f:
+    txt = f.read()
+if 'package="com.google.ambient.streaming"' not in txt:
+    marker = "</permissions>"
+    idx = txt.rindex(marker)
+    txt = txt[:idx] + entry + txt[idx:]
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(txt)
+    print(f"Added com.google.ambient.streaming to {p}")
+PYEOF
+  fi
+fi
+
+# Default KSU modules + pre-configured runtime seeds for root builds (INCLUDE_KSU_MODULES=1):
+# - Extracts device_faker_gfx's 3 sphal vendor proxy libraries natively into /vendor/lib64/{hw,egl}/
+#   so zero OverlayFS mounts are needed for bundled modules.
+# - Stages ksud, 7 KSU modules (with HMA-OSS config patched for Duck Detector + Termux), OMK
+#   injector/PIF defaults (and optional keybox.xml), plus one-shot first-boot seeder into ROM.
+if [ "$INCLUDE_KSU_MODULES" = "1" ]; then
+  [ -f "$SU_MANAGER_APK" ] || { echo "ERROR: INCLUDE_KSU_MODULES=1 but missing SU_MANAGER_APK: $SU_MANAGER_APK" >&2; exit 1; }
+  for _kz in \
+    00_meta_overlayfs.zip \
+    01_zygisk_next.zip \
+    02_keymint.zip \
+    03_hma_oss.zip \
+    04_fusehide.zip \
+    05_hide_list_loader.zip \
+    06_device_faker_gfx.zip; do
+    [ -f "$KSU_MODULE_DIR/$_kz" ] || {
+      echo "ERROR: INCLUDE_KSU_MODULES=1 but missing $KSU_MODULE_DIR/$_kz" >&2
+      exit 1
+    }
+  done
+  echo "  integrating default KSU modules, vendor sphal proxies & first-boot seeder (INCLUDE_KSU_MODULES=1) ..."
+  KSU_STAGE="$PRODUCT/etc/m2392_ksu"
+  mkdir -p "$KSU_STAGE" "$VENDOR/lib64/hw" "$VENDOR/lib64/egl" "$SYS/bin" "$SYS/etc/init"
+
+  python3 - "$SU_MANAGER_APK" "$KSU_MODULE_DIR" "$KSU_STAGE" "$VENDOR" <<'PYEOF'
+import json, os, shutil, sys, zipfile
+
+apk_path, mod_dir, stage_dir, vendor_dir = sys.argv[1:]
+
+# 1. Extract ksud from BakaSU Manager APK
+with zipfile.ZipFile(apk_path, "r") as zf:
+    ksud_bytes = zf.read("lib/arm64-v8a/libksud.so")
+assert len(ksud_bytes) > 1_000_000, f"Unexpected ksud size: {len(ksud_bytes)}"
+ksud_out = os.path.join(stage_dir, "ksud")
+with open(ksud_out, "wb") as f:
+    f.write(ksud_bytes)
+os.chmod(ksud_out, 0o755)
+
+# 2. Extract device_faker_gfx 3 vendor sphal proxy libs natively into /vendor/lib64/{hw,egl}/
+df_zip = os.path.join(mod_dir, "06_device_faker_gfx.zip")
+proxies = (
+    ("system/vendor/lib64/hw/vulkan.df_proxy.so", "lib64/hw/vulkan.df_proxy.so"),
+    ("system/vendor/lib64/egl/libEGL_df_proxy.so", "lib64/egl/libEGL_df_proxy.so"),
+    ("system/vendor/lib64/egl/libGLESv2_df_proxy.so", "lib64/egl/libGLESv2_df_proxy.so"),
+)
+with zipfile.ZipFile(df_zip, "r") as zf:
+    for src, rel in proxies:
+        dst = os.path.join(vendor_dir, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(dst, "wb") as f:
+            f.write(zf.read(src))
+        os.chmod(dst, 0o644)
+
+# 3. Copy untouched module zips (00..04, 06)
+for zname in (
+    "00_meta_overlayfs.zip",
+    "01_zygisk_next.zip",
+    "02_keymint.zip",
+    "03_hma_oss.zip",
+    "04_fusehide.zip",
+    "06_device_faker_gfx.zip",
+):
+    dst = os.path.join(stage_dir, zname)
+    shutil.copy2(os.path.join(mod_dir, zname), dst)
+    os.chmod(dst, 0o644)
+
+# 4. Stage 05_hide_list_loader.zip with cfg/hma.json patched:
+#    - Add com.termux to blacklist template "黑"
+#    - Switch com.eltavine.duckdetector & com.studio.duckdetector to blacklist "黑"
+hma_src = os.path.join(mod_dir, "05_hide_list_loader.zip")
+hma_dst = os.path.join(stage_dir, "05_hide_list_loader.zip")
+with zipfile.ZipFile(hma_src, "r") as zin, zipfile.ZipFile(hma_dst, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+    patched_hma = False
+    for item in zin.infolist():
+        raw = zin.read(item.filename)
+        if item.filename == "cfg/hma.json":
+            cfg = json.loads(raw.decode("utf-8"))
+            blk = cfg.setdefault("templates", {}).setdefault("黑", {"isWhitelist": False, "appList": []})
+            if "com.termux" not in blk["appList"]:
+                blk["appList"].append("com.termux")
+            scope = cfg.setdefault("scope", {})
+            for pkg in ("com.eltavine.duckdetector", "com.studio.duckdetector"):
+                entry = scope.get(pkg)
+                if entry is not None:
+                    entry["useWhitelist"] = False
+                    entry["applyTemplates"] = ["黑"]
+            raw = json.dumps(cfg, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            patched_hma = True
+        zout.writestr(item, raw)
+    assert patched_hma, "cfg/hma.json not found in 05_hide_list_loader.zip"
+os.chmod(hma_dst, 0o644)
+print("Staged ksud, 3 native vendor df_proxy libs, and 7 KSU modules (with patched HMA config).")
+PYEOF
+
+  cp -f "$FIXES/omk_injector.toml" "$KSU_STAGE/injector.toml"
+  cp -f "$FIXES/omk_pif_fingerprint.json" "$KSU_STAGE/pif_fingerprint.json"
+  chmod 0644 "$KSU_STAGE/injector.toml" "$KSU_STAGE/pif_fingerprint.json"
+  if [ -f "$KEYBOX_XML" ]; then
+    cp -f "$KEYBOX_XML" "$KSU_STAGE/keybox.xml"
+    chmod 0644 "$KSU_STAGE/keybox.xml"
+    echo "  staged local keybox.xml from $KEYBOX_XML"
+  else
+    echo "  NOTE: KEYBOX_XML not found at $KEYBOX_XML (skipping built-in keybox seed)"
+  fi
+  cat > "$KSU_STAGE/build_profile" <<BPEOF
+ENABLE_EARLY_ADB=$ENABLE_EARLY_ADB
+OS_PATCH_DATE=${OS_PATCH_LEVEL}-01
+BPEOF
+  chmod 0644 "$KSU_STAGE/build_profile"
+
+  cp -f "$FIXES/m2392-ksu-seed.sh" "$SYS/bin/m2392-ksu-seed.sh"
+  cp -f "$FIXES/m2392-ksu-seed.rc" "$SYS/etc/init/m2392-ksu-seed.rc"
+  chmod 0755 "$SYS/bin/m2392-ksu-seed.sh"
+  chmod 0644 "$SYS/etc/init/m2392-ksu-seed.rc"
 fi
 
 # Port Flyme 12.5.1 Wallet & NFC stack (MeizuPay + UPTsmService + SmartCard + MzAccount + MzPay + eID)
@@ -619,22 +831,33 @@ if seapp_line not in seapp_txt:
 print(f"Configured SELinux seinfo=meizu_camera -> platform_app for com.flyme.bxcamera (cert={cert_hex[:16]}...).")
 PYEOF
 
-# Exempt original-signed Flyme XjCamera (com.flyme.bxcamera) from Android hidden-API
-# blacklisting (on stock Flyme it was platform-signed and exempted implicitly). Without
-# this entry, ART blocks CaptureResult.getNativeCopy() (max-target-o) and stalls still
-# capture saving + triggers a switch-camera timeout crash.
+# Exempt original-signed Flyme XjCamera and Flyme Wallet packages from Android
+# hidden-API blacklisting (on stock Flyme they were platform-signed and exempted
+# implicitly). Without com.flyme.bxcamera, ART blocks CaptureResult.getNativeCopy()
+# and stalls still capture saving + triggers a switch-camera timeout crash.
 python3 - "$SYS/etc/sysconfig/hiddenapi-package-whitelist.xml" <<'PYEOF'
 import sys
 path = sys.argv[1]
-entry = '  <hidden-api-whitelisted-app package="com.flyme.bxcamera" />\n'
+pkgs = (
+    "com.flyme.bxcamera",
+    "com.meizu.mznfcpay",
+    "com.unionpay.tsmservice",
+    "com.flyme.smartcard",
+    "com.meizu.account",
+    "com.meizu.account.pay",
+)
 with open(path, "r", encoding="utf-8") as f:
     txt = f.read()
-if 'package="com.flyme.bxcamera"' not in txt:
+additions = []
+for pkg in pkgs:
+    if f'package="{pkg}"' not in txt:
+        additions.append(f'  <hidden-api-whitelisted-app package="{pkg}" />\n')
+if additions:
     assert "</config>" in txt, f"Unexpected format in {path}"
-    txt = txt.replace("</config>", entry + "</config>", 1)
+    txt = txt.replace("</config>", "".join(additions) + "</config>", 1)
     with open(path, "w", encoding="utf-8") as f:
         f.write(txt)
-    print(f"Added com.flyme.bxcamera to {path}")
+    print(f"Added {len(additions)} Flyme package(s) to {path}")
 PYEOF
 
 # Redirect HyperOS cameraserver client-package session parameter tag from Xiaomi's
@@ -662,6 +885,11 @@ for path in sys.argv[1:]:
         f.write(data)
     print(f"Patched {path} at 0x{off:x}: clientName -> com.meizu.device.package_name")
 PYEOF
+
+# MiShare SEND_TASK can carry a Parcelable[] after Binder unmarshalling.
+# Retain creator-token traversal; check each nested Intent rather than casting the array.
+python3 "$HERE/lib/patch_intent_array.py" "$SYS/framework/framework.jar"
+rm -f "$SYS/framework/framework.jar.fsv_meta"
 
 # Patch services.jar (+ build meizu-brand-compat.jar), SecureElement.apk, and NQNfcNci.apk
 python3 "$FLYME_WALLET_DIR/patch_services_jar.py" "$SYS"
@@ -706,12 +934,65 @@ PYEOF
 # optionally and stops the 2s /dev/socket/vuidmgr reconnect error loop when absent)
 rm -f "$VENDOR/lib/libvui_dmgr_client.so" "$VENDOR/lib64/libvui_dmgr_client.so"
 
+# Downgrade noisy benign ERROR logs to DEBUG in stock vendor QSEE/minksocket blobs
+# (ported from PixelOS 17 m2392):
+# - libQSEEComAPI.so: is_dma_buf_fd() @ 0xa818 (mov w0, #6 -> mov w0, #3)
+# - libminksocket_vendor.so: QRTR_TYPE_DEL_CLIENT @ 0x5e70 (mov w0, #6 -> mov w0, #3)
+python3 - "$VENDOR/lib64/libQSEEComAPI.so" "$VENDOR/lib64/libminksocket_vendor.so" <<'PYEOF'
+from pathlib import Path
+import sys
+
+patches = [
+    (
+        Path(sys.argv[1]),
+        0xa818,
+        0xa814,
+        bytes.fromhex("42cc1491 c0008052 e303132a"),
+        bytes.fromhex("42cc1491 60008052 e303132a"),
+        bytes.fromhex("c0008052"),
+        bytes.fromhex("60008052"),
+        "is_dma_buf_fd",
+    ),
+    (
+        Path(sys.argv[2]),
+        0x5e70,
+        0x5e6c,
+        bytes.fromhex("e3ffffb0 c0008052 e10318aa 42d80791"),
+        bytes.fromhex("e3ffffb0 60008052 e10318aa 42d80791"),
+        bytes.fromhex("c0008052"),
+        bytes.fromhex("60008052"),
+        "QRTR_TYPE_DEL_CLIENT",
+    ),
+]
+for p, off, win_off, orig_win, patched_win, old_insn, new_insn, label in patches:
+    data = bytearray(p.read_bytes())
+    cur_win = bytes(data[win_off:win_off + len(orig_win)])
+    if cur_win == patched_win:
+        print(f"Already patched {p} ({label})")
+        continue
+    assert cur_win == orig_win, f"{p}: context mismatch at 0x{win_off:x}"
+    assert bytes(data[off:off + len(old_insn)]) == old_insn, f"{p}: instruction mismatch at 0x{off:x}"
+    data[off:off + len(new_insn)] = new_insn
+    p.write_bytes(bytes(data))
+    print(f"Patched {p} ({label}): downgraded benign ERROR log -> DEBUG.")
+PYEOF
+
 # Keep stock Flyme 12.5.1 64-bit Adreno 740 user-space stack (V@0676.32) and SQE
 # microcode (a740_sqe.fw 0x1740158) matching stock gmu_gen70200.bin, a740_zap.*,
 # 32-bit /vendor/lib/*, and CamX/ArcSoft vendor blobs.
 # NOTE: Upgrading to V@0676.77 + a740_sqe.fw 0x1740181 without a matching GMU fw
 # caused Portrait mode CP opcode errors / GPU 99% busy hangs, and V@0676.77 UMD
 # broke stock libarcsoft_beautyshot.so Init() (solid-green Front camera preview).
+
+# Use the existing Adreno pitch for CPU-written YV12 textures on Vulkan.
+# Patch the staged allocator/mapper dependency only, never stock_erofs.
+python3 "$HERE/lib/patch_gralloc_yv12.py" "$VENDOR/lib64/libgrallocutils.so"
+
+# Flyme Thermal HAL: unused VBAT hot thresholds are NaN, not zero.
+# Keep the 3.2/3.0 V low trips; use 100 mV release hysteresis on VBAT only.
+# Require the matching kernel reporting zone before redirecting IBAT trip 1.
+python3 "$HERE/lib/patch_thermal_vbat.py" "$VENDOR/bin/hw/android.hardware.thermal@2.0-service.qti-v2" \
+  "$KDIST/vendor_dlkm.img" "$EXTRACT_EROFS"
 
 # Install Meizu mEngine <-> Xiaomi HyperOS 4 Vibrator Translation HAL
 # (exposes BOTH IVibrator/vibratorfeature + IVibratorExt AND IVibrator/default)
@@ -820,6 +1101,8 @@ on boot
     chmod 0664 /sys/devices/platform/goodix_ts.0/gesture/double_en
     chown system system /sys/devices/platform/mx-gs/gesture_control
     chmod 0664 /sys/devices/platform/mx-gs/gesture_control
+    # Keep BOE NT37290 in Normal-Mode (0x9c) AOD for HyperOS 4 full-screen wallpaper AOD
+    write /sys/module/msm_drm/parameters/m2392_idle_aod 0
 
 on property:init.svc.surfaceflinger=running
     chown system system /sys/kernel/display_drivers/hbm
@@ -830,6 +1113,7 @@ on property:init.svc.surfaceflinger=running
     chmod 0666 /sys/kernel/display_drivers/fp_result
     chown system system /sys/kernel/display_drivers/panel_status
     chmod 0444 /sys/kernel/display_drivers/panel_status
+    write /sys/module/msm_drm/parameters/m2392_idle_aod 0
 
 service vendor.meizu.fod_bridge /vendor/bin/hw/vendor.meizu.fod_bridge
     class late_start
@@ -963,6 +1247,9 @@ fi
 if ! grep -q '^/dev/goodix_fp' "$VENDOR/etc/ueventd.rc"; then
   printf '\n# Meizu m2392 Goodix optical fingerprint device node\n/dev/goodix_fp            0660   system     system\n' >> "$VENDOR/etc/ueventd.rc"
 fi
+if ! grep -q '^/dev/srxxx' "$VENDOR/etc/ueventd.rc"; then
+  printf '\n# Meizu m2392 NXP SR100T UWB device node\n/dev/srxxx                0660   uwb        uwb\n' >> "$VENDOR/etc/ueventd.rc"
+fi
 
 # Label android.hardware.vibrator.IVibrator/vibratorfeature, qspmhal, nxp nfc aidl, perf2, and Xiaomi NXP mi_nfc
 if ! grep -q '^android\.hardware\.vibrator\.IVibrator/vibratorfeature' "$VENDOR/etc/selinux/vendor_service_contexts"; then
@@ -1013,6 +1300,36 @@ assert txt.index("gEnableSelfRecovery=1") < txt.index("\nEND\n"), "gEnableSelfRe
 print("Verified WCNSS_qcom_cfg.ini: gEnableSelfRecovery=1 before END.")
 PYEOF
 
+# Strip shell -> su transition rules from userdebug_plat_sepolicy.cil so DirtySepolicy
+# probes do not flag a userdebug SELinux transition leak, while keeping adbd -> su
+# (dyntransition) and init -> su (transition) intact for early ADB & adb root.
+if [ -f "$SYSEXT/etc/selinux/userdebug_plat_sepolicy.cil" ]; then
+  python3 - "$SYSEXT/etc/selinux/userdebug_plat_sepolicy.cil" <<'PYEOF'
+import sys
+cil_path = sys.argv[1]
+drop_lines = {
+    "(allow shell su (process (transition)))",
+    "(allow shell su (process (siginh rlimitinh)))",
+}
+with open(cil_path, "r", encoding="utf-8") as f:
+    lines = f.readlines()
+removed = 0
+kept = []
+for line in lines:
+    if line.strip() in drop_lines:
+        removed += 1
+        continue
+    kept.append(line)
+txt = "".join(kept)
+assert "(allow adbd su (process (dyntransition)))" in txt, "Missing adbd->su rule in userdebug_plat_sepolicy.cil"
+assert "(allow init su (process (transition)))" in txt, "Missing init->su rule in userdebug_plat_sepolicy.cil"
+assert "(allow shell su (process (transition)))" not in txt, "Failed to strip shell->su transition rule"
+with open(cil_path, "w", encoding="utf-8") as f:
+    f.write(txt)
+print(f"Patched {cil_path}: stripped {removed} shell->su rule(s), preserved adbd->su & init->su.")
+PYEOF
+fi
+
 # Add mainline Linux 6.18 pmic_glink sysfs genfscon labels for health HAL & wakeups,
 # and Android 17 netlink_xperm (nlmsg/allowx) compat rules for API-33 vendor domains
 python3 - "$VENDOR/etc/selinux/vendor_sepolicy.cil" <<'PYEOF'
@@ -1047,6 +1364,8 @@ rules = [
     '(genfscon sysfs "/devices/platform/soc/ac0000.qcom,qupv3_1_geni_se/a90000.i2c/i2c-3/3-005d/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
     '(genfscon sysfs "/devices/platform/soc/c42d000.qcom,spmi/spmi-0/0-00/c42d000.qcom,spmi:qcom,pmk8550@0:rtc@6100/rtc/rtc0/alarmtimer.1.auto/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
     '(genfscon sysfs "/devices/platform/soc/soc:goodix_fp/wakeup" (u object_r sysfs_wakeup ((s0) (s0))))',
+    # Allow mainline Linux 6.18 kernel firmware_load for /vendor/etc/wifi/kiwi_v2/WCNSS_qcom_cfg.ini
+    '(allow kernel_33_0 vendor_configs_file (system (firmware_load)))',
     # Cross-brand HyperOS 4 read access for vendor audio props, usb power_supply, gpuclk, NFC, and AIDL qspmhal/perf probes
     '(allow system_server_33_0 vendor_audio_prop (file (read getattr map open)))',
     '(allow system_app_33_0 vendor_audio_prop (file (read getattr map open)))',
@@ -1505,6 +1824,12 @@ sed -i -E 's/^(persist\.sys\.stability\.SmartCacheEnable=)/# \1/' "$PROD_BP"
 sed -i -E 's/^(persist\.device_config\.mglru_native\.lru_gen_config=)/# \1/' "$PROD_BP"
 sed -i -E 's/^(ro\.vendor\.qspm\.enable=)/# \1/' "$VENDOR_BP"
 sed -i -E 's/^(ro\.hwui\.use_vulkan=)/# \1/' "$VENDOR_BP"
+# Align stock Flyme vendor security patch (2022-11-05) with system/init_boot OS_PATCH_LEVEL
+# (required for Android 13+ Play Integrity / Key Attestation < 1-year patchlevel coherence)
+sed -i -E "s/^ro\.vendor\.build\.security_patch=.*/ro.vendor.build.security_patch=${OS_PATCH_LEVEL}-01/" "$VENDOR_BP"
+grep -q "^ro\.vendor\.build\.security_patch=${OS_PATCH_LEVEL}-01$" "$VENDOR_BP" || {
+  echo "ro.vendor.build.security_patch=${OS_PATCH_LEVEL}-01" >> "$VENDOR_BP"
+}
 
 # Remove import lines from odm/etc/build.prop
 sed -i '/^import[[:space:]]/d' "$ODM_BP"
@@ -1605,6 +1930,19 @@ python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/libmeizu_cam_prop.so" vendo
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/hw/sensors.m2392_xiaomi.so" vendor_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/sensors/hals.conf" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/aac/192_HapticsVideo_24k.bin" vendor_configs_file 0644
+if [ "$INCLUDE_AMBIENT_STREAMING" = "1" ]; then
+  python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/permissions/privapp-permissions-ambient-streaming.xml" system_file 0644
+  python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/sysconfig/google_cross_device.xml" system_file 0644
+  python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/default-permissions/default-permissions-ambient-streaming.xml" system_file 0644
+fi
+if [ "$INCLUDE_KSU_MODULES" = "1" ]; then
+  python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/hw/vulkan.df_proxy.so" same_process_hal_file 0644
+  python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/egl/libEGL_df_proxy.so" same_process_hal_file 0644
+  python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/egl/libGLESv2_df_proxy.so" same_process_hal_file 0644
+  python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/m2392_ksu/ksud" system_file 0755
+  python3 "$EROFS_CFG" set "$WORK_BUILD" system "system/bin/m2392-ksu-seed.sh" system_file 0755
+  python3 "$EROFS_CFG" set "$WORK_BUILD" system "system/etc/init/m2392-ksu-seed.rc" system_file 0644
+fi
 
 for part in system system_ext product vendor odm; do
   img="$OUT_PARTS/${part}.img"

@@ -8,6 +8,8 @@ import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
+import android.os.IBinder;
+import android.os.Parcel;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.system.ErrnoException;
@@ -31,17 +33,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * dim layer for Meizu 20 INFINITY (m2392, Goodix GW9628 + NT37290_BOE Global HBM) on
  * HyperOS 4. Runs as a single 0%-idle-CPU POLLPRI daemon thread inside system_server.
  *
- * Driven by /sys/kernel/display_drivers/ofp_press_status (with kernel sysfs_notify):
- *   - Beneath the 280x280 pure-white spotlight circle (layer 0x7ffffff0), a 0-buffer
- *     hardware black ColorLayer (meizu_fod_dim, layer 0x7fffffef) attenuates the rest of
- *     the display so NT37290 Global HBM (DBV 0x0F46 ~= 1029 nits) does not visibly flash
- *     the whole screen:
- *       * Screen OFF (panel_status == 0 / STATE_OFF): alpha = 1.0 (pure black except spot)
- *       * AOD / Doze (STATE_DOZE / STATE_DOZE_SUSPEND): clamped >= 0.85 (keeps AOD dim)
- *       * Screen ON: alpha = 1 - (currentNits / 1028.6)^(1 / 2.2) using NT37290_BOE LUT
- *   - When triggered while panel_status == 0 (screen completely off), shows dim + spotlight
- *     first, then wakes the display cleanly via PowerManager.wakeUp() so vendor.meizu.fod_bridge
- *     can safely enable HBM and capture without flashing the lockscreen wallpaper.
+ * The vendor bridge owns touch, HBM and XJSD. Each ofp_press_status edge wakes this
+ * thread; only acknowledge the current press after SurfaceFlinger commits BOTH layers.
+ * HIDL results end illumination only. MIUI still receives the original Goodix events.
  */
 public final class MeizuFodSpotlight {
     private static final String TAG = "MeizuFodSpotlight";
@@ -52,8 +46,20 @@ public final class MeizuFodSpotlight {
     private static final String BACKLIGHT_PATH =
             "/sys/class/backlight/panel0-backlight/brightness";
 
+    // Private ITouchFeature transactions shared with vendor_meizu_fod_bridge.cpp.
+    private static final String TOUCH = "vendor.xiaomi.hw.touchfeature.ITouchFeature";
+    private static final int FOD_GENERATION = 0x4d4601;
+    private static final int FOD_READY = 0x4d4602;
+    private static final int FOD_FINISH = 0x4d4603;
+    private static volatile IBinder sBridge;
+    private static volatile long sVisibleGeneration;
+    private static PowerManager.WakeLock sWakeLock;
+    private static Surface sFallbackSurface;
+
     // Hardware-exact m2392 GW9628 coordinates from stock Flyme framework-res:
     // config_udfps_sensor_props = [684, 2281, 132], fingerprint_down_mars = 275x275 solid white
+    private static final float NATIVE_WIDTH = 1368f;
+    private static final float NATIVE_HEIGHT = 3192f;
     private static final int CENTER_X = 684;
     private static final int CENTER_Y = 2281;
     private static final int RADIUS = 136;
@@ -107,9 +113,9 @@ public final class MeizuFodSpotlight {
     private static final double INV_GAMMA = 1.0 / 2.2;
 
     private static volatile Boolean sIsPvtPanel;
-    private static final float MAX_AWAKE_DIM_ALPHA = 0.95f;
-    private static final float MIN_DOZE_DIM_ALPHA = 0.85f;
-    private static final float MAX_DOZE_DIM_ALPHA = 0.97f;
+    private static final float MAX_AWAKE_DIM_ALPHA = 0.93f;
+    private static final float MIN_DOZE_DIM_ALPHA = 0.95f;
+    private static final float MAX_DOZE_DIM_ALPHA = 0.98f;
 
     private static final AtomicBoolean STARTED = new AtomicBoolean(false);
     private static volatile Context sSystemContext;
@@ -195,13 +201,17 @@ public final class MeizuFodSpotlight {
         return 0;
     }
 
-    private static float getNormalizedBrightness(DisplayManager dm) {
+    private static float getHardwareNormalizedBrightness(DisplayManager dm, int displayState) {
+        // Framework brightness can lead panel DBV during ramps, Extra Dim and AOD.
+        int bl = readSysfsInt(BACKLIGHT_PATH, -1);
+        if (bl > 0) {
+            return Math.min(1.0f, bl / 4095.0f);
+        }
         if (dm != null) {
             if (!sGetBrightnessChecked) {
                 sGetBrightnessChecked = true;
                 try {
-                    sGetBrightnessMethod = DisplayManager.class.getMethod(
-                            "getBrightness", int.class);
+                    sGetBrightnessMethod = DisplayManager.class.getMethod("getBrightness", int.class);
                 } catch (Throwable ignored) {}
             }
             Method m = sGetBrightnessMethod;
@@ -210,18 +220,14 @@ public final class MeizuFodSpotlight {
                     Object res = m.invoke(dm, Display.DEFAULT_DISPLAY);
                     if (res instanceof Float) {
                         float b = (Float) res;
-                        if (!Float.isNaN(b) && b >= 0.0f && b <= 1.0f) {
+                        if (!Float.isNaN(b) && b > 0.0f && b <= 1.0f) {
                             return b;
                         }
                     }
                 } catch (Throwable ignored) {}
             }
         }
-        int bl = readSysfsInt(BACKLIGHT_PATH, -1);
-        if (bl >= 0) {
-            return Math.min(1.0f, bl / 4095.0f);
-        }
-        return 0.15f;
+        return isDozeState(displayState) ? 0.004f : 0.15f;
     }
 
     private static boolean isPvtPanel() {
@@ -277,41 +283,115 @@ public final class MeizuFodSpotlight {
         return ys[last];
     }
 
-    private static float computeDimAlpha(boolean panelOff) {
-        if (panelOff) {
-            // Keep screen completely pitch-black while waking from screen-off so the
-            // lockscreen wallpaper never flashes during Global HBM capture.
-            return 1.0f;
-        }
-        DisplayManager dm = getDisplayManager();
-        int displayState = Display.STATE_ON;
-        if (dm != null) {
-            try {
-                Display d = dm.getDisplay(Display.DEFAULT_DISPLAY);
-                if (d != null) {
-                    displayState = d.getState();
-                }
-            } catch (Throwable ignored) {}
-        }
-        if (displayState == Display.STATE_OFF) {
-            return 1.0f;
-        }
+    private static boolean isDozeState(int state) {
+        return state == Display.STATE_DOZE || state == Display.STATE_DOZE_SUSPEND
+                || state == Display.STATE_ON_SUSPEND;
+    }
 
-        float b = getNormalizedBrightness(dm);
+    private static float computeDimAlpha(boolean panelOff, int displayState, DisplayManager dm) {
+        if (panelOff || displayState == Display.STATE_OFF) {
+            return 1.0f;
+        }
+        float b = getHardwareNormalizedBrightness(dm, displayState);
         float nits = brightnessToNits(b);
         double hbmNits = isPvtPanel() ? HBM_NITS_PVT : HBM_NITS_STD;
         double ratio = Math.max(0.0, Math.min(1.0, nits / hbmNits));
         float alpha = (float) (1.0 - Math.pow(ratio, INV_GAMMA));
 
-        if (displayState == Display.STATE_DOZE || displayState == Display.STATE_DOZE_SUSPEND) {
+        if (isDozeState(displayState)) {
             if (alpha < MIN_DOZE_DIM_ALPHA) alpha = MIN_DOZE_DIM_ALPHA;
             if (alpha > MAX_DOZE_DIM_ALPHA) alpha = MAX_DOZE_DIM_ALPHA;
             return alpha;
         }
 
+        // During early AOD fade-in (policy=DOZE, bl<=100 / ~14 nits before hardware LP1),
+        // keep a stronger dim floor so the AOD clock never brightens under 1029-nit HBM.
+        if (b > 0.0f && b <= (100.0f / 4095.0f) && alpha < 0.91f) {
+            alpha = 0.91f;
+        }
         if (alpha < 0.0f) alpha = 0.0f;
         if (alpha > MAX_AWAKE_DIM_ALPHA) alpha = MAX_AWAKE_DIM_ALPHA;
         return alpha;
+    }
+
+    // Keep the CPU awake during optical capture without waking the wallpaper on AOD.
+    private static void holdWakeLock(boolean hold) {
+        try {
+            if (hold) {
+                if (sWakeLock == null) {
+                    Context context = getSystemContext();
+                    if (context == null) return;
+                    PowerManager pm = context.getSystemService(PowerManager.class);
+                    if (pm == null) return;
+                    sWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TAG + ":FOD");
+                    sWakeLock.setReferenceCounted(false);
+                }
+                sWakeLock.acquire(2500L); // panel wake + bridge watchdog
+            } else if (sWakeLock != null && sWakeLock.isHeld()) {
+                sWakeLock.release();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    // A legacy bridge returns only an OK status. Render its spotlight (-1)
+    // without sending it any new events. Zero means the press was cancelled.
+    private static long captureGeneration() {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            IBinder binder = sBridge;
+            if (binder == null || !binder.isBinderAlive()) {
+                binder = (IBinder) Class.forName("android.os.ServiceManager")
+                        .getMethod("checkService", String.class).invoke(null, TOUCH + "/default");
+                if (binder == null) return -1;
+                sBridge = binder;
+            }
+            data.writeInterfaceToken(TOUCH);
+            if (!binder.transact(FOD_GENERATION, data, reply, 0)) return -1;
+            reply.readException();
+            return reply.dataAvail() >= 8 ? reply.readLong() : -1;
+        } catch (Throwable ignored) {
+            sBridge = null;
+            return -1;
+        } finally {
+            reply.recycle();
+            data.recycle();
+        }
+    }
+
+    // Never block a SurfaceFlinger or fingerprint callback waiting for the HAL.
+    private static void notifyBridge(int code, long gen, int value, boolean doze) {
+        IBinder binder = sBridge;
+        if (gen <= 0 || binder == null) return;
+        Parcel data = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(TOUCH);
+            data.writeLong(gen);
+            data.writeInt(value);
+            if (code == FOD_READY) data.writeInt(doze ? 1 : 0);
+            binder.transact(code, data, null, IBinder.FLAG_ONEWAY);
+        } catch (Throwable ignored) {
+            // The bridge times out without enabling HBM if the ack is lost.
+        } finally {
+            data.recycle();
+        }
+    }
+
+    // Observe rather than remap: FingerprintServiceStubImpl needs (6,2)/(6,3) for MIUI.
+    public static void onHidlAcquired(int acquired, int vendor) {
+        if (acquired == 6 && vendor == 3) notifyBridge(FOD_FINISH, sVisibleGeneration, 0, false);
+    }
+
+    public static void onHidlAuthenticated(int fingerId) {
+        notifyBridge(FOD_FINISH, sVisibleGeneration, fingerId != 0 ? 1 : 0, false);
+    }
+
+    public static void onHidlEnrollResult(int remaining) {
+        notifyBridge(FOD_FINISH, sVisibleGeneration, remaining == 0 ? 1 : 0, false);
+    }
+
+    public static void onHidlError() {
+        notifyBridge(FOD_FINISH, sVisibleGeneration, -1, false);
     }
 
     private static void wakeDisplayIfOff() {
@@ -354,6 +434,7 @@ public final class MeizuFodSpotlight {
             dimSc = builder.build();
             try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
                 setColor.invoke(tx, dimSc, BLACK_RGB);
+                tx.setOpaque(dimSc, false);
                 tx.setCrop(dimSc, FULL_DIM_CROP);
                 tx.setLayer(dimSc, DIM_LAYER);
                 tx.setAlpha(dimSc, 0.0f);
@@ -371,6 +452,46 @@ public final class MeizuFodSpotlight {
             }
             return null;
         }
+    }
+
+    private static void showOverlay(SurfaceControl spot, SurfaceControl dim, long gen) {
+        boolean panelOff = readSysfsInt(PANEL_PATH, 1) == 0;
+        DisplayManager dm = getDisplayManager();
+        int state = Display.STATE_ON;
+        float scaleX = 1f, scaleY = 1f, rate = 120f;
+        try {
+            Display display = dm == null ? null : dm.getDisplay(Display.DEFAULT_DISPLAY);
+            if (display != null) {
+                state = display.getState();
+                Display.Mode mode = display.getMode();
+                if (mode != null) {
+                    if (mode.getPhysicalWidth() > 0 && mode.getPhysicalHeight() > 0) {
+                        scaleX = mode.getPhysicalWidth() / NATIVE_WIDTH;
+                        scaleY = mode.getPhysicalHeight() / NATIVE_HEIGHT;
+                    }
+                    float hz = mode.getRefreshRate();
+                    if (hz >= 24f && hz <= 240f) rate = hz;
+                }
+            }
+        } catch (Throwable ignored) {}
+        boolean doze = isDozeState(state);
+        holdWakeLock(panelOff || doze);
+        int frameMs = (int) Math.ceil(1000.0 / (doze ? 30f : Math.max(30f, rate)));
+        float alpha = computeDimAlpha(panelOff, state, dm);
+        try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
+            tx.setAlpha(dim, alpha);
+            tx.setVisibility(dim, alpha > 0.005f);
+            tx.setPosition(spot, (CENTER_X - SIZE / 2f) * scaleX, (CENTER_Y - SIZE / 2f) * scaleY);
+            tx.setScale(spot, scaleX, scaleY);
+            tx.setVisibility(spot, true);
+            // The worker owns the deadline. Keep the poll thread free to hide the
+            // overlay immediately if the finger lifts before the transaction commits.
+            tx.addTransactionCommittedListener(Runnable::run,
+                    () -> notifyBridge(FOD_READY, gen, frameMs, doze));
+            tx.apply();
+        }
+        sVisibleGeneration = gen;
+        if (panelOff) wakeDisplayIfOff();
     }
 
     private static void runLoop() {
@@ -428,11 +549,33 @@ public final class MeizuFodSpotlight {
 
         SurfaceControl dimSc = createDimColorLayer(setColorLayer, setColor, setTrusted, applySync);
 
-        final int posX = CENTER_X - SIZE / 2;
-        final int posY = CENTER_Y - SIZE / 2;
+        if (dimSc == null) {
+            // Match PixelOS on builds without the hidden ColorLayer API.
+            try {
+                dimSc = new SurfaceControl.Builder().setName("meizu_fod_dim")
+                        .setBufferSize(1, 1).setFormat(PixelFormat.RGBA_8888).build();
+                sFallbackSurface = new Surface(dimSc);
+                Canvas c = sFallbackSurface.lockCanvas(null);
+                c.drawColor(Color.BLACK);
+                sFallbackSurface.unlockCanvasAndPost(c);
+                try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
+                    tx.setLayer(dimSc, DIM_LAYER);
+                    tx.setScale(dimSc, 4096f, 4096f);
+                    tx.setOpaque(dimSc, false);
+                    tx.setVisibility(dimSc, false);
+                    applyTx(tx, applySync);
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "Cannot safely illuminate without a dim layer", t);
+                if (sFallbackSurface != null) sFallbackSurface.release();
+                if (dimSc != null) dimSc.release();
+                surface.release();
+                sc.release();
+                return;
+            }
+        }
 
         try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
-            tx.setPosition(sc, (float) posX, (float) posY);
             tx.setLayer(sc, TOP_LAYER);
             tx.setAlpha(sc, 1.0f);
             if (setTrusted != null) {
@@ -443,11 +586,8 @@ public final class MeizuFodSpotlight {
         } catch (Throwable t) {
             Log.e(TAG, "Failed initial spotlight transaction", t);
         }
+        isPvtPanel();
 
-        Log.i(TAG, "Spotlight ready pos=(" + posX + "," + posY + ") size=" + SIZE
-                + " r=" + RADIUS + " dimLayer=" + (dimSc != null));
-
-        int lastState = 0;
         byte[] buf = new byte[16];
 
         while (true) {
@@ -462,30 +602,20 @@ public final class MeizuFodSpotlight {
                 // Initial dummy read clears pending sysfs POLLPRI edge
                 int cur = readFdState(fd, buf);
                 while (true) {
-                    if (cur != lastState) {
-                        boolean show = (cur == 1);
-                        boolean panelOff = show && (readSysfsInt(PANEL_PATH, 1) == 0);
-                        float dimAlpha = show ? computeDimAlpha(panelOff) : 0.0f;
-
-                        try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
-                            if (dimSc != null) {
-                                if (show && dimAlpha > 0.005f) {
-                                    tx.setLayer(dimSc, DIM_LAYER);
-                                    tx.setAlpha(dimSc, dimAlpha);
-                                    tx.setVisibility(dimSc, true);
-                                } else {
-                                    tx.setVisibility(dimSc, false);
-                                }
+                    // sysfs can coalesce a rapid up/down to another "1". Compare
+                    // generations, not just the boolean, so each press gets its own ack.
+                    long gen = cur == 1 ? captureGeneration() : 0;
+                    if (gen != sVisibleGeneration) {
+                        if (gen != 0) {
+                            showOverlay(sc, dimSc, gen);
+                        } else {
+                            try (SurfaceControl.Transaction tx = new SurfaceControl.Transaction()) {
+                                tx.setVisibility(dimSc, false);
+                                tx.setVisibility(sc, false);
+                                applyTx(tx, applySync);
                             }
-                            tx.setPosition(sc, (float) posX, (float) posY);
-                            tx.setLayer(sc, TOP_LAYER);
-                            tx.setAlpha(sc, 1.0f);
-                            tx.setVisibility(sc, show);
-                            applyTx(tx, applySync);
-                        }
-                        lastState = cur;
-                        if (panelOff) {
-                            wakeDisplayIfOff();
+                            sVisibleGeneration = 0;
+                            holdWakeLock(false);
                         }
                     }
 

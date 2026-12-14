@@ -1,0 +1,410 @@
+diff -Nur original/devices/meizu20Inf/device_features.xml MODIFIED_FILE/devices/meizu20Inf/device_features.xml
+--- original/devices/meizu20Inf/device_features.xml	2026-11-26 18:43:33.968041863 +0800
++++ MODIFIED_FILE/devices/meizu20Inf/device_features.xml	2026-12-14 16:07:25.230462810 +0800
+@@ -71,8 +71,10 @@
+     <!--release time for the device, should be an unix timestamp-->
+     <string name="release_time">1473868800000</string>
+ 
++    <!-- WMS and Settings read [native, low] widths, not a list of DPI values. -->
+     <integer-array name="screen_resolution_supported">
+         <item>1368</item>
++        <item>912</item>
+     </integer-array>
+     <!-- Sunlight mode threshold, 4096 level backlight is 1000, 2047 is 500-->
+     <integer name="threashold_sunlight_brightness">1000</integer>
+@@ -80,7 +82,7 @@
+     <bool name="support_edgesuppression_with_sensor">false</bool>
+     <!-- whether support notify dark mode to displayfeature -->
+     <bool name="support_dark_mode_notify">true</bool>
+-    <bool name="support_high_resolution">false</bool>
++    <bool name="support_high_resolution">true</bool>
+     <!-- These camera grouped by role id can be access even if app is in camera_hide_logical_package_list -->
+     <string-array name="camera_exposable_role_id">
+         <!-- REAR -->
+@@ -349,7 +351,6 @@
+ 
+     <!-- EdgeSettings Adjust settings -->
+ 
+-    <bool name="support_high_resolution">false</bool>
+     <integer-array name="edge_suppresson_condition">
+         <!-- The max Allow to Adjust -->
+         <item>60</item>
+diff -Nur original/devices/meizu20Inf/displayconfig/display_id_4630946425541686403.xml MODIFIED_FILE/devices/meizu20Inf/displayconfig/display_id_4630946425541686403.xml
+--- original/devices/meizu20Inf/displayconfig/display_id_4630946425541686403.xml	2026-11-30 11:24:05.707499824 +0800
++++ MODIFIED_FILE/devices/meizu20Inf/displayconfig/display_id_4630946425541686403.xml	2026-12-14 16:07:25.230807131 +0800
+@@ -8,6 +8,11 @@
+     <name>MEIZU 20 INFINITY built-in OLED</name>
+     <densityMapping>
+         <density>
++            <height>2128</height>
++            <width>912</width>
++            <density>373</density>
++        </density>
++        <density>
+             <height>3192</height>
+             <width>1368</width>
+             <density>560</density>
+diff -Nur original/devices/meizu20Inf/displayconfig/display_id_4630946425541686403_pvt.xml MODIFIED_FILE/devices/meizu20Inf/displayconfig/display_id_4630946425541686403_pvt.xml
+--- original/devices/meizu20Inf/displayconfig/display_id_4630946425541686403_pvt.xml	2026-11-30 11:24:07.152166378 +0800
++++ MODIFIED_FILE/devices/meizu20Inf/displayconfig/display_id_4630946425541686403_pvt.xml	2026-12-14 16:07:25.230902910 +0800
+@@ -8,6 +8,11 @@
+     <name>MEIZU 20 INFINITY built-in OLED</name>
+     <densityMapping>
+         <density>
++            <height>2128</height>
++            <width>912</width>
++            <density>373</density>
++        </density>
++        <density>
+             <height>3192</height>
+             <width>1368</width>
+             <density>560</density>
+diff -Nur original/devices/meizu20Inf/fod_spotlight/MeizuColor.java MODIFIED_FILE/devices/meizu20Inf/fod_spotlight/MeizuColor.java
+--- original/devices/meizu20Inf/fod_spotlight/MeizuColor.java	1970-01-01 08:00:00.000000000 +0800
++++ MODIFIED_FILE/devices/meizu20Inf/fod_spotlight/MeizuColor.java	2026-12-14 16:17:20.631048243 +0800
+@@ -0,0 +1,246 @@
++package com.android.server.display;
++
++import android.content.Context;
++import android.hardware.Sensor;
++import android.hardware.SensorEvent;
++import android.hardware.SensorEventListener;
++import android.hardware.SensorManager;
++import android.hardware.display.DisplayManager;
++import android.os.Binder;
++import android.os.Handler;
++import android.os.Process;
++import android.util.Log;
++import android.view.Display;
++
++import java.lang.reflect.Method;
++
++/**
++ * m2392: translate HyperOS screen schemes before they reach the FOD-only vendor HAL.
++ * Use a separate DisplayTransformManager level between white balance (125) and
++ * saturation (150); never replace the composite transform or accessibility levels.
++ */
++public final class MeizuColor implements SensorEventListener, DisplayManager.DisplayListener {
++    private static final int LEVEL = 140, READING_LEVEL = 135;
++    private static final int READING = 3, PAPER_COLOR = 31, RHYTHM = 54;
++    private static final int AUTO_READING = 256;
++    private static final int EXPERT = 26, TRUE_TONE = 32;
++    private static MeizuColor instance;  // DisplayFeatureManagerService handler only
++    private static boolean warned;
++
++    private final Handler handler;
++    private final DisplayManager displays;
++    private final SensorManager sensors;
++    private final Object transforms;
++    private final Method setMatrix;
++    private static final int[] FACTORY = {0, 255, 255, 255, 0, 0, 0, 0, 220};
++    private final int[] expert = FACTORY.clone();
++    private int scheme = 2, temperature = 2;  // HAL: 0 vivid, 1 saturated, 2 original
++    private boolean auto, listening;
++    private int kelvin, strength, paperColor, minute = -1;
++    private final Runnable commitReading = this::applyReading;
++    private final Runnable commit = this::apply;
++
++    private MeizuColor(Context context, Handler h) throws ReflectiveOperationException {
++        handler = h;
++        displays = context.getSystemService(DisplayManager.class);
++        sensors = context.getSystemService(SensorManager.class);
++        Class<?> dtm = Class.forName("com.android.server.display.color.DisplayTransformManager");
++        transforms = Class.forName("com.android.server.LocalServices")
++                .getMethod("getService", Class.class).invoke(null, dtm);
++        setMatrix = dtm.getMethod("setColorMatrix", int.class, float[].class);
++    }
++
++    // Preserve all HyperOS calls, including FOD. Only system_server selects the
++    // profile; MISettings may preview individual expert cookies when it is active.
++    public static void effect(Context context, Handler h, int mode, int value, int cookie) {
++        if (h == null || (mode != EXPERT && mode != TRUE_TONE && mode != PAPER_COLOR
++                && mode != RHYTHM && (mode < 0 || mode > READING))) return;
++        boolean local = Binder.getCallingPid() == Process.myPid();
++        if (!local && mode != EXPERT) return;
++        if (mode == EXPERT && (cookie < 0 || cookie > 9)) return;
++        h.post(() -> {
++            try {
++                if (instance == null) {
++                    MeizuColor color = new MeizuColor(context, h);
++                    if (color.transforms == null) return;  // ColorDisplayService not started yet
++                    instance = color;
++                }
++                instance.update(mode, value, cookie, local);
++            } catch (ReflectiveOperationException | RuntimeException e) {
++                warnOnce(e);
++            }
++        });
++    }
++
++    private void update(int mode, int value, int cookie, boolean local) {
++        if (mode == READING || mode == PAPER_COLOR || mode == RHYTHM) {
++            if (mode == READING) strength = clamp(value, 0, AUTO_READING);
++            if (mode == PAPER_COLOR) paperColor = clamp(value, 0, 2);
++            if (mode == RHYTHM) {
++                // HyperOS packs app category in the upper half, local minute in the lower.
++                int time = cookie & 0xffff;
++                minute = value != 0 && time < 1440 ? time : -1;
++            }
++            updateWatch();
++            // Coalesce the 120 Hz MiuiRampAnimator without delaying its final zero.
++            if (!handler.hasCallbacks(commitReading)) handler.postDelayed(commitReading, 16);
++            return;
++        }
++        if (mode == TRUE_TONE) {
++            auto = value != 0;
++        } else if (mode == EXPERT) {
++            if (!local && scheme != EXPERT) return;
++            scheme = EXPERT;
++            updateExpert(expert, cookie, value);
++        } else {
++            scheme = mode;
++            temperature = value;
++        }
++        updateWatch();
++        // ExpertData is replayed as nine consecutive calls; submit only the last matrix.
++        handler.removeCallbacks(commit);
++        handler.post(commit);
++    }
++
++    private void updateWatch() {
++        boolean follow = (auto && scheme != EXPERT) || strength == AUTO_READING;
++        if (follow != watching) {
++            watching = follow;
++            if (follow) displays.registerDisplayListener(this, handler);
++            else displays.unregisterDisplayListener(this);
++            syncSensor();
++        }
++    }
++
++    // MISettings RestoreExpertPreference sends cookie 9 once; the following
++    // nine database writes do not send their individual values to the HAL.
++    static void updateExpert(int[] values, int cookie, int value) {
++        if (cookie == 9) System.arraycopy(FACTORY, 0, values, 0, FACTORY.length);
++        else values[cookie] = value;
++    }
++
++    private boolean watching;
++    private void syncSensor() {
++        Display display = displays.getDisplay(Display.DEFAULT_DISPLAY);
++        boolean need = watching && display != null && display.getState() == Display.STATE_ON;
++        if (need == listening) return;
++        if (!need) {
++            sensors.unregisterListener(this);
++            listening = false;
++            kelvin = 0;
++            apply();
++            if (strength == AUTO_READING) applyReading();
++            return;
++        }
++        // Stock Goodix GS6155 front CCT sensor, values[0] in K. No polling.
++        Sensor cct = sensors.getDefaultSensor(65603);
++        if (cct != null && "com.android.sensor.front_cct".equals(cct.getStringType())) {
++            listening = sensors.registerListener(this, cct, 500000, handler);
++        }
++    }
++
++    @Override public void onDisplayChanged(int id) {
++        if (id == Display.DEFAULT_DISPLAY) syncSensor();
++    }
++    @Override public void onDisplayAdded(int id) {}
++    @Override public void onDisplayRemoved(int id) {}
++    @Override public void onAccuracyChanged(Sensor s, int accuracy) {}
++    @Override public void onSensorChanged(SensorEvent event) {
++        float k = event.values[0];
++        if (!listening || !(k >= 1800 && k <= 12000)) return;
++        if (Math.abs(k - kelvin) < 150) return;
++        kelvin = Math.round(k);
++        if (auto) apply();
++        if (strength == AUTO_READING) applyReading();
++    }
++
++    private void apply() {
++        try {
++            setMatrix.invoke(transforms, LEVEL, matrix(scheme, temperature, auto ? kelvin : 0, expert));
++        } catch (ReflectiveOperationException | RuntimeException e) {
++            warnOnce(e);
++        }
++    }
++
++    private void applyReading() {
++        try {
++            setMatrix.invoke(transforms, READING_LEVEL, readingMatrix(strength, paperColor, minute, kelvin));
++        } catch (ReflectiveOperationException | RuntimeException e) {
++            warnOnce(e);
++        }
++    }
++
++    // Independent from the user profile. A zero level removes this layer only.
++    // Framework handles the daily schedule and the paper texture overlay.
++    static float[] readingMatrix(int level, int color, int minute, int cct) {
++        if (level <= 0) return null;
++        if (level == AUTO_READING) {
++            level = cct > 0 ? clamp(155 + (4800 - cct) / 30, 70, 225) : 155;
++        }
++        float t = level / 255f;
++        if (minute >= 0) {
++            // Smooth daylight modulation; do not schedule another timer.
++            t *= 1f + .18f * (float) Math.cos(2 * Math.PI * minute / 1440);
++        }
++        t = Math.min(t, 1f);
++        float sat = color == 2 ? 0 : color == 1 ? .45f : 1;
++        float red = .2126f * (1 - sat), green = .7152f * (1 - sat), blue = .0722f * (1 - sat);
++        float g = 1f - .28f * t, b = 1f - .68f * t;
++        return new float[] {
++                red + sat, red * g, red * b, 0,
++                green, (green + sat) * g, green * b, 0,
++                blue, blue * g, (blue + sat) * b, 0,
++                0, 0, 0, 1
++        };
++    }
++
++    private static void warnOnce(Exception e) {
++        if (!warned) Log.w("MeizuColor", "Display transform unavailable", e);
++        warned = true;
++    }
++
++    private static int clamp(int n, int min, int max) {
++        return Math.max(min, Math.min(n, max));
++    }
++
++    // Column-major, linear RGB. Original/neutral removes our level entirely.
++    // Expert gamut and gamma are visual approximations, not Xiaomi panel LUTs.
++    static float[] matrix(int mode, int temp, int cct, int[] p) {
++        float r = 1, g = 1, b = 1, gain = 1, bias = 0;
++        double angle = 0;
++        float sat = mode == 0 ? 1.10f : mode == 1 ? 1.24f : 1;
++        if (mode == EXPERT) {
++            float[] gamut = {1.10f, 1.18f, 1f, 1.24f};
++            sat = gamut[clamp(p[0], 0, 3)] * (1 + clamp(p[5], -50, 50) / 100f);
++            r = clamp(p[1], 50, 255) / 255f;
++            g = clamp(p[2], 50, 255) / 255f;
++            b = clamp(p[3], 50, 255) / 255f;
++            angle = Math.toRadians(clamp(p[4], -180, 180));
++            float contrast = clamp(p[7], -100, 100) / 200f;
++            gain = (1 + contrast) * (1 + clamp(p[6], -255, 255) / 510f)
++                    * (220f / clamp(p[8], 170, 270));
++            bias = -0.18f * contrast;
++        } else {
++            float warmth = cct > 0 ? clamp(6500 - cct, -3000, 3000) / 3000f
++                    : temp == 1 ? 1 : temp == 3 ? -1 : 0;
++            if (mode == 2 && warmth == 0) return null;
++            r += .16f * Math.min(0, warmth);
++            g -= .055f * Math.abs(warmth);
++            b -= .22f * Math.max(0, warmth);
++        }
++        // Hue rotation about neutral grey, followed by Rec.709 saturation and RGB gains.
++        float[] luma = {.2126f, .7152f, .0722f}, rgb = {r, g, b};
++        float cos = (float) Math.cos(angle), sin = (float) Math.sin(angle) / 1.7320508f;
++        float[] m = new float[16];
++        for (int col = 0; col < 3; ++col) {
++            for (int row = 0; row < 3; ++row) {
++                float rotation = (1 - cos) / 3 + (row == col ? cos :
++                        (row + 1) % 3 == col ? -sin : sin);
++                m[4 * col + row] = rgb[row] * gain * (sat * rotation + (1 - sat) * luma[col]);
++            }
++        }
++        m[12] = m[13] = m[14] = bias;
++        m[15] = 1;
++        return m;
++    }
++}
+diff -Nur original/devices/meizu20Inf/fod_spotlight/patch_miui_services.py MODIFIED_FILE/devices/meizu20Inf/fod_spotlight/patch_miui_services.py
+--- original/devices/meizu20Inf/fod_spotlight/patch_miui_services.py	2026-12-02 15:17:26.567536366 +0800
++++ MODIFIED_FILE/devices/meizu20Inf/fod_spotlight/patch_miui_services.py	2026-12-14 16:10:11.099808250 +0800
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env python3
+ """
+ Patch HyperOS 4 /system_ext/framework/miui-services.jar for Meizu 20 INFINITY (m2392):
+-  1) Compile MeizuFodSpotlight.java -> classes3.dex (0%-CPU POLLPRI pure-white FOD spotlight
++  1) Compile MeizuFodSpotlight.java and MeizuColor.java -> classes3.dex (0%-CPU POLLPRI pure-white FOD spotlight
+      + screen-off PowerManager.wakeUp() running inside system_server).
+   2) Patch FingerprintServiceStubImpl in classes.dex:
+      - Call MeizuFodSpotlight.startOnce() in <init>().
+@@ -335,11 +335,41 @@
+         f.write(text)
+ 
+ 
++def patch_display_feature(smali_dir: str) -> None:
++    """Forward screen effects to the m2392 color adapter without replacing the HAL."""
++    service = "com/android/server/display/DisplayFeatureManagerService"
++    path = os.path.join(smali_dir, service + ".smali")
++    with open(path, encoding="utf-8") as f:
++        text = f.read()
++    # Xiaomi relies on the display HAL's saved profile for live expert selection.
++    # Our bridge is stateless: replay the same nine ExpertData values used at boot.
++    scheme = text.index(".method private handleScreenSchemeChange(Z)V")
++    stop = text.index(".end method", scheme)
++    guard = text.index(f"    iget-boolean v2, p0, L{service};->mBootCompleted:Z", scheme, stop)
++    replay = text.index(f"    invoke-direct {{p0}}, L{service};->setExpertScreenMode()V", guard, stop)
++    if "if-eqz p1, :cond_30" not in text[guard:replay]:
++        raise ValueError("Unexpected HyperOS expert-mode guard")
++    text = text[:guard] + text[replay:]
++    start = text.index(".method private setScreenEffectInternal(III)V\n    .registers 7\n")
++    end = text.index(".end method", start)
++    anchor = f"    invoke-direct {{p0}}, L{service};->getEffectedDisplayIndex()[I"
++    offset = text.index(anchor, start, end)
++    hook = (
++        f"    iget-object v0, p0, L{service};->mContext:Landroid/content/Context;\n"
++        f"    iget-object v1, p0, L{service};->mHandler:Landroid/os/Handler;\n"
++        "    invoke-static {v0, v1, p1, p2, p3}, Lcom/android/server/display/MeizuColor;"
++        "->effect(Landroid/content/Context;Landroid/os/Handler;III)V\n\n"
++    )
++    with open(path, "w", encoding="utf-8") as f:
++        f.write(text[:offset] + hook + text[offset:])
++
++
+ def main() -> None:
+     if len(sys.argv) != 3:
+         raise SystemExit(f"Usage: {sys.argv[0]} <MeizuFodSpotlight.java> <system_ext_dir>")
+ 
+     java_src = os.path.abspath(sys.argv[1])
++    color_src = os.path.join(os.path.dirname(java_src), "MeizuColor.java")
+     sysext_dir = os.path.abspath(sys.argv[2])
+     fw_dir = os.path.join(sysext_dir, "framework")
+     jar_path = os.path.join(fw_dir, "miui-services.jar")
+@@ -347,13 +377,13 @@
+     assert os.path.isfile(jar_path), f"Missing {jar_path}"
+ 
+     with tempfile.TemporaryDirectory(prefix="meizu_fod_ms_") as tmp:
+-        # Step 1: Compile MeizuFodSpotlight.java -> classes3.dex
++        # Step 1: Compile MeizuFodSpotlight.java and MeizuColor.java -> classes3.dex
+         cls_dir = os.path.join(tmp, "classes")
+         dex_dir = os.path.join(tmp, "dex")
+         os.makedirs(cls_dir)
+         os.makedirs(dex_dir)
+         subprocess.check_call([
+-            "javac", "--release", "17", "-cp", ANDROID_JAR, "-d", cls_dir, java_src
++            "javac", "--release", "17", "-cp", ANDROID_JAR, "-d", cls_dir, java_src, color_src
+         ])
+         class_files = []
+         for r, _, fs in os.walk(cls_dir):
+@@ -386,6 +416,7 @@
+             "com/android/server/biometrics/sensors/fingerprint/FingerprintServiceStubImpl.smali",
+         )
+         patch_stub_smali(stub_smali)
++        patch_display_feature(smali_dir)
+ 
+         animator_smali = os.path.join(
+             smali_dir,
+@@ -448,7 +479,7 @@
+             removed += 1
+ 
+     print(
+-        f"Patched {jar_path} (api={api}, +classes3.dex MeizuFodSpotlight, "
++        f"Patched {jar_path} (api={api}, +classes3.dex MeizuFodSpotlight/MeizuColor, "
+         f"removed {removed} stale oat/fsv_meta files)."
+     )
+ 
+diff -Nur original/fixes/vendor.build.prop MODIFIED_FILE/fixes/vendor.build.prop
+--- original/fixes/vendor.build.prop	2026-12-14 16:07:24.892954221 +0800
++++ MODIFIED_FILE/fixes/vendor.build.prop	2026-12-14 16:07:25.231006254 +0800
+@@ -22,6 +22,8 @@
+ sys.displayfeature_hidl=false
+ sys.displayfeature.entry.enable=true
+ persist.sys.miui_resolution=1368,3192,560
++# Keep the FOD reference coordinates native even when starting at 912x2128.
++persist.sys.miui_default_resolution=1368x3192
+ 
+ # Optical FOD (Goodix GW9628 HIDL 2.1, no ultrasonic us.target)
+ ro.hardware.fp.fod=true

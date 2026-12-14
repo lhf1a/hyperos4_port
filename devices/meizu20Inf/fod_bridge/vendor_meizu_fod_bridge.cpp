@@ -16,6 +16,7 @@
 #include <android/binder_status.h>
 #include <android/log.h>
 
+#include <algorithm>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -132,11 +133,10 @@ static const uint16_t kKeyMeizuFod = 0x272; // 626 from goodix_meizu.c
 static const int32_t kPanelWakeTimeoutMs = 800;
 static const int32_t kPanelWakePollMs    = 15;
 static const int32_t kPostWakeFrameMs    = 45;
-static const int32_t kPreHbmDimWaitMs    = 24;
-static const int32_t kPostHbmOffWaitMs   = 20;
+static const int32_t kOverlayTimeoutMs   = 180;
 static const int32_t kHbmSettleNormalMs  = 35;
-static const int32_t kHbmSettleAodMs     = 180;
-static const int32_t kPressWatchdogMs    = 3000;
+static const int32_t kHbmSettleAodMs     = 160;
+static const int32_t kPressWatchdogMs    = 1500;
 
 // ============================================================================
 // Sysfs & Time Utilities
@@ -351,7 +351,10 @@ struct FodState {
     bool fodActive;
     bool nonUiBlocked;
     bool fingerPressed;
-    bool pressSignaled;
+    uint64_t captureGen; // press currently owned by the worker, zero between presses
+    int32_t frameMs;      // zero until SurfaceFlinger commits the dim + spotlight frame
+    bool doze;
+    bool success;
     bool hbmOn;
     bool fingerDownSent;
     uint64_t gen;
@@ -369,7 +372,10 @@ static void fodInitState(void) {
     gFod.fodActive = false;
     gFod.nonUiBlocked = false;
     gFod.fingerPressed = false;
-    gFod.pressSignaled = false;
+    gFod.captureGen = 0;
+    gFod.frameMs = 0;
+    gFod.doze = false;
+    gFod.success = false;
     gFod.hbmOn = false;
     gFod.fingerDownSent = false;
     gFod.gen = 0;
@@ -420,16 +426,10 @@ static void fodSetActive(bool active, const char *source) {
     if (changed) {
         ALOGI("FOD session %s (source=%s)", active ? "START" : "STOP", source);
         setGoodixTpFod(active);
-        if (active) {
-            writeSysfsStr(kPathFpResult, "0");
-        } else {
-            writeSysfsStr(kPathFpResult, "1");
-            xjsdSend(XJSD_UI_DISAPPEAR);
-        }
     }
 }
 
-static bool fodSetFingerPressed(bool pressed, const char *source) {
+static bool fodSetFingerPressed(bool pressed) {
     pthread_mutex_lock(&gFod.lock);
     if (pressed && gFod.nonUiBlocked) {
         pthread_mutex_unlock(&gFod.lock);
@@ -438,182 +438,155 @@ static bool fodSetFingerPressed(bool pressed, const char *source) {
     if (gFod.fingerPressed != pressed) {
         gFod.fingerPressed = pressed;
         gFod.gen++;
-        if (gFod.fodActive || !pressed) {
-            ALOGI("FOD finger %s (active=%d, source=%s)",
-                  pressed ? "DOWN" : "UP", gFod.fodActive ? 1 : 0, source);
-        }
         pthread_cond_broadcast(&gFod.cond);
     }
     pthread_mutex_unlock(&gFod.lock);
     return true;
 }
 
-static void fodCleanupCaptureLocked(void) {
-    bool sendUp = gFod.fingerDownSent;
-    bool clearHbm = gFod.hbmOn;
-    bool clearPress = gFod.pressSignaled;
-    gFod.fingerDownSent = false;
-    gFod.hbmOn = false;
-    gFod.pressSignaled = false;
-    pthread_mutex_unlock(&gFod.lock);
-
-    if (sendUp) {
-        xjsdSend(XJSD_FINGER_UP);
-    }
-    if (clearHbm) {
-        writeSysfsStr(kPathHbm, "0");
-    }
-    if (clearPress) {
-        if (clearHbm) {
-            // Allow NT37290 panel DBV to step back down on the next TE boundary
-            // before hiding MeizuFodSpotlight's dim layer (prevents release flash).
-            usleep(kPostHbmOffWaitMs * 1000);
-        }
-        writeSysfsStr(kPathOfpPress, "0");
-    }
-
-    pthread_mutex_lock(&gFod.lock);
+static bool fodCurrentLocked(uint64_t gen) {
+    return gFod.fodActive && gFod.fingerPressed && gFod.gen == gen;
 }
 
-// Wait ms while holding gFod.lock; returns true if press/session stayed active on myGen.
-static bool fodWaitLocked(uint64_t myGen, int32_t ms) {
+// system_server observes ofp_press_status via POLLPRI. Bind its SF acknowledgement
+// and capture completion to one generation, including across rapid lift/repress.
+static uint64_t fodCaptureGeneration() {
+    pthread_mutex_lock(&gFod.lock);
+    const uint64_t gen = gFod.captureGen;
+    pthread_mutex_unlock(&gFod.lock);
+    return gen;
+}
+
+static void fodOverlayReady(uint64_t gen, int32_t frameMs, bool doze) {
+    if (frameMs < 5 || frameMs > 34) return;
+    pthread_mutex_lock(&gFod.lock);
+    if (gen == gFod.captureGen && fodCurrentLocked(gen) && !gFod.frameMs) {
+        gFod.frameMs = frameMs;
+        gFod.doze = doze;
+        pthread_cond_broadcast(&gFod.cond);
+    }
+    pthread_mutex_unlock(&gFod.lock);
+}
+
+// Only an error/cancel (-1) can terminate a capture before XJSD FINGER_DOWN.
+// 0 = lift/non-match/enrollment step; 1 = match or final enrollment step.
+static void fodCaptureFinished(uint64_t gen, int32_t result) {
+    pthread_mutex_lock(&gFod.lock);
+    if (gen == gFod.captureGen && fodCurrentLocked(gen) &&
+        (gFod.fingerDownSent || result == -1)) {
+        gFod.success = result == 1;
+        gFod.fingerPressed = false;
+        gFod.gen++;
+        pthread_cond_broadcast(&gFod.cond);
+    }
+    pthread_mutex_unlock(&gFod.lock);
+}
+
+// Keep all waits cancellable on lift, session stop or pocket mode.
+static bool fodWaitLocked(uint64_t gen, int32_t ms, bool untilReady = false) {
     struct timespec deadline;
     addMsToTimespec(&deadline, ms);
-    while (gFod.fodActive && gFod.fingerPressed && gFod.gen == myGen) {
-        int rc = pthread_cond_timedwait(&gFod.cond, &gFod.lock, &deadline);
-        if (rc == ETIMEDOUT) break;
+    while (fodCurrentLocked(gen) && !(untilReady && gFod.frameMs)) {
+        if (pthread_cond_timedwait(&gFod.cond, &gFod.lock, &deadline) == ETIMEDOUT) break;
     }
-    return gFod.fodActive && gFod.fingerPressed && gFod.gen == myGen;
+    return fodCurrentLocked(gen) && (!untilReady || gFod.frameMs);
+}
+
+static int32_t postCommitMs(int32_t frameMs, bool doze) {
+    // SF has latched the transaction, but the panel still needs scanout time.
+    return doze ? std::clamp(frameMs + 4, 34, 48) : std::clamp(frameMs * 3 / 4, 6, 12);
+}
+
+static int32_t postHbmOffMs(int32_t frameMs, bool doze, bool success) {
+    int32_t cap = doze ? (success ? 12 : 20) : (success ? 4 : 8);
+    return std::clamp(frameMs / 2, 3, cap);
+}
+
+// Enter and return with gFod.lock held. Never hold it across Binder or sysfs I/O.
+static void fodCaptureLocked(uint64_t gen) {
+    pthread_mutex_unlock(&gFod.lock);
+    bool panelOff = readSysfsInt(kPathPanelStatus, 1) == 0;
+    const int64_t wakeDeadline = nowMonotonicMs() + kPanelWakeTimeoutMs;
+    writeSysfsStr(kPathFpResult, "0");
+    bool signaled = writeSysfsStr(kPathOfpPress, "1");
+    pthread_mutex_lock(&gFod.lock);
+    if (!signaled || !fodWaitLocked(gen, panelOff ? kPanelWakeTimeoutMs : kOverlayTimeoutMs, true)) {
+        return; // No committed dim layer: never turn on Global HBM.
+    }
+
+    if (panelOff) {
+        // Keep HyperOS's screen-off wake path. SF may commit before the panel powers up.
+        while (fodCurrentLocked(gen)) {
+            pthread_mutex_unlock(&gFod.lock);
+            bool awake = readSysfsInt(kPathPanelStatus, 0) != 0;
+            pthread_mutex_lock(&gFod.lock);
+            if (awake) break;
+            if (nowMonotonicMs() >= wakeDeadline || !fodWaitLocked(gen, kPanelWakePollMs)) return;
+        }
+    }
+    int32_t guard = panelOff ? kPostWakeFrameMs : postCommitMs(gFod.frameMs, gFod.doze);
+    if (!fodWaitLocked(gen, guard)) return;
+
+    pthread_mutex_unlock(&gFod.lock);
+    bool enabled = writeSysfsStr(kPathHbm, "1");
+    int mode = enabled ? readSysfsInt(kPathHbm, 1) : 0;
+    pthread_mutex_lock(&gFod.lock);
+    gFod.hbmOn = enabled;
+    if (!enabled || !fodCurrentLocked(gen)) return;
+
+    int32_t settle = (mode == 2 || gFod.doze) ? kHbmSettleAodMs : kHbmSettleNormalMs;
+    pthread_mutex_unlock(&gFod.lock);
+    bool ready = xjsdSend(XJSD_UI_READY);
+    pthread_mutex_lock(&gFod.lock);
+    const int64_t deadline = nowMonotonicMs() + kPressWatchdogMs;
+    if (!ready || !fodWaitLocked(gen, settle)) return;
+
+    pthread_mutex_unlock(&gFod.lock);
+    bool awake = readSysfsInt(kPathPanelStatus, 0) != 0;
+    pthread_mutex_lock(&gFod.lock);
+    if (!awake || !fodCurrentLocked(gen)) return;
+    gFod.fingerDownSent = true;
+    pthread_mutex_unlock(&gFod.lock);
+    bool sent = xjsdSend(XJSD_FINGER_DOWN);
+    pthread_mutex_lock(&gFod.lock);
+    int64_t remaining = deadline - nowMonotonicMs();
+    if (sent && remaining > 0) fodWaitLocked(gen, static_cast<int32_t>(remaining));
 }
 
 static void *fodWorkerThread(void *) {
-    ALOGI("FOD worker thread started");
     pthread_mutex_lock(&gFod.lock);
     for (;;) {
-        while (!(gFod.fodActive && gFod.fingerPressed)) {
-            if (gFod.fingerDownSent || gFod.hbmOn || gFod.pressSignaled) {
-                fodCleanupCaptureLocked();
-                continue;
-            }
+        while (!gFod.fodActive || !gFod.fingerPressed) {
             pthread_cond_wait(&gFod.cond, &gFod.lock);
         }
+        const uint64_t gen = gFod.gen;
+        gFod.captureGen = gen;
+        gFod.frameMs = 0;
+        gFod.doze = false;
+        gFod.success = false;
+        fodCaptureLocked(gen);
 
-        uint64_t myGen = gFod.gen;
-        gFod.pressSignaled = true;
+        // Abort/timeout consumes this press only, never a newer touch. No retry
+        // loop on a held finger if the overlay, HBM or XJSD is unavailable.
+        if (gFod.gen == gen) gFod.fingerPressed = false;
+        const bool success = gFod.success;
+        const bool sendUp = gFod.fingerDownSent;
+        const bool clearHbm = gFod.hbmOn;
+        const int32_t guard = postHbmOffMs(gFod.frameMs, gFod.doze, success);
+        gFod.captureGen = 0;
+        gFod.fingerDownSent = false;
+        gFod.hbmOn = false;
         pthread_mutex_unlock(&gFod.lock);
 
-        // Step 1: Signal ofp_press_status=1 immediately so MeizuFodSpotlight shows the
-        // pure-white circle (and wakes display via PowerManager if panel_status == 0).
-        writeSysfsStr(kPathOfpPress, "1");
-
-        // Step 2: If panel is completely OFF (panel_status == 0), wait cleanly for display
-        // wakeup before ever touching HBM or Goodix capture.
-        bool wokeFromOff = false;
-        if (readSysfsInt(kPathPanelStatus, 1) == 0) {
-            wokeFromOff = true;
-            ALOGI("Panel OFF on FOD down; waiting up to %dms for wakeup", kPanelWakeTimeoutMs);
-            int64_t wakeDeadline = nowMonotonicMs() + kPanelWakeTimeoutMs;
-            bool panelReady = false;
-            pthread_mutex_lock(&gFod.lock);
-            while (gFod.fodActive && gFod.fingerPressed && gFod.gen == myGen) {
-                pthread_mutex_unlock(&gFod.lock);
-                if (readSysfsInt(kPathPanelStatus, 0) != 0) {
-                    panelReady = true;
-                    pthread_mutex_lock(&gFod.lock);
-                    break;
-                }
-                if (nowMonotonicMs() >= wakeDeadline) {
-                    pthread_mutex_lock(&gFod.lock);
-                    break;
-                }
-                pthread_mutex_lock(&gFod.lock);
-                if (!fodWaitLocked(myGen, kPanelWakePollMs)) {
-                    break;
-                }
-            }
-            if (!panelReady || !(gFod.fodActive && gFod.fingerPressed && gFod.gen == myGen)) {
-                ALOGW("FOD capture aborted before panel ready (ready=%d)", panelReady ? 1 : 0);
-                fodCleanupCaptureLocked();
-                continue;
-            }
-            // Allow first composited frame with dim layer + spotlight to scan out after panel enable
-            if (!fodWaitLocked(myGen, kPostWakeFrameMs)) {
-                fodCleanupCaptureLocked();
-                continue;
-            }
-            pthread_mutex_unlock(&gFod.lock);
-        } else {
-            // Allow MeizuFodSpotlight's full-screen dim layer + white spotlight to commit
-            // and scan out on HWC before Global HBM raises panel DBV (prevents press flash).
-            pthread_mutex_lock(&gFod.lock);
-            if (!fodWaitLocked(myGen, kPreHbmDimWaitMs)) {
-                fodCleanupCaptureLocked();
-                continue;
-            }
-            pthread_mutex_unlock(&gFod.lock);
+        if (success) writeSysfsStr(kPathFpResult, "1");
+        if (sendUp) xjsdSend(XJSD_FINGER_UP);
+        xjsdSend(XJSD_UI_DISAPPEAR);
+        if (clearHbm) {
+            writeSysfsStr(kPathHbm, "0");
+            usleep(guard * 1000);
         }
-
-        // Step 3: Turn on NT37290_BOE Global HBM; abort cleanly if panel went OFF (-EAGAIN)
-        if (!writeSysfsStr(kPathHbm, "1")) {
-            ALOGW("HBM ON rejected (panel not active); aborting capture");
-            pthread_mutex_lock(&gFod.lock);
-            fodCleanupCaptureLocked();
-            continue;
-        }
+        writeSysfsStr(kPathOfpPress, "0");
         pthread_mutex_lock(&gFod.lock);
-        gFod.hbmOn = true;
-        if (!(gFod.fodActive && gFod.fingerPressed && gFod.gen == myGen)) {
-            fodCleanupCaptureLocked();
-            continue;
-        }
-        pthread_mutex_unlock(&gFod.lock);
-
-        int hbmMode = readSysfsInt(kPathHbm, 1);
-        xjsdSend(XJSD_UI_READY);
-
-        int32_t settleMs = (hbmMode == 2) ? kHbmSettleAodMs : kHbmSettleNormalMs;
-        ALOGI("HBM ON (mode=%d, woke=%d), settle %dms", hbmMode, wokeFromOff ? 1 : 0, settleMs);
-
-        // Step 4: Wait for OLED HBM + highlight scanout, aborting immediately on lift/cancel
-        pthread_mutex_lock(&gFod.lock);
-        if (!fodWaitLocked(myGen, settleMs)) {
-            fodCleanupCaptureLocked();
-            continue;
-        }
-        pthread_mutex_unlock(&gFod.lock);
-
-        // Re-check panel is still active right before triggering Goodix optical exposure
-        if (readSysfsInt(kPathPanelStatus, 0) == 0) {
-            ALOGW("Panel went OFF during HBM settle; aborting FINGER_DOWN");
-            pthread_mutex_lock(&gFod.lock);
-            fodCleanupCaptureLocked();
-            continue;
-        }
-
-        // Step 5: Trigger Goodix GW9628 optical capture
-        pthread_mutex_lock(&gFod.lock);
-        if (!(gFod.fodActive && gFod.fingerPressed && gFod.gen == myGen)) {
-            fodCleanupCaptureLocked();
-            continue;
-        }
-        gFod.fingerDownSent = true;
-        pthread_mutex_unlock(&gFod.lock);
-        xjsdSend(XJSD_FINGER_DOWN);
-
-        // Step 6: Hold HBM until finger lifts, session stops, or 3s safety watchdog expires
-        struct timespec deadline;
-        addMsToTimespec(&deadline, kPressWatchdogMs);
-        pthread_mutex_lock(&gFod.lock);
-        while (gFod.fodActive && gFod.fingerPressed && gFod.gen == myGen) {
-            int rc = pthread_cond_timedwait(&gFod.cond, &gFod.lock, &deadline);
-            if (rc == ETIMEDOUT) {
-                ALOGW("FOD press watchdog (%dms) expired; forcing release", kPressWatchdogMs);
-                gFod.fingerPressed = false;
-                break;
-            }
-        }
-
-        fodCleanupCaptureLocked();
     }
     return nullptr;
 }
@@ -755,7 +728,7 @@ static void *evdevMonitorThread(void *) {
                     coordFodDown = inZone;
                     bool nowDown = keyFodDown || coordFodDown;
                     if (nowDown != reportedDown || (keyFodEdgeDown && nowDown)) {
-                        if (fodSetFingerPressed(nowDown, keyFodDown ? "key_0x272" : "mt_coord")) {
+                        if (fodSetFingerPressed(nowDown)) {
                             reportedDown = nowDown;
                         } else if (!nowDown) {
                             reportedDown = false;
@@ -766,7 +739,7 @@ static void *evdevMonitorThread(void *) {
             }
         }
         close(fd);
-        fodSetFingerPressed(false, "evdev_closed");
+        fodSetFingerPressed(false);
         usleep(500000);
     }
     return nullptr;
@@ -797,6 +770,10 @@ enum TouchFeatureTx {
     TF_REGISTER                  = 12,
     TF_UNREGISTER                = 13,
     TF_SET_MODE_PACKAGENAME      = 14,
+    // Private system_server <-> MeizuFodSpotlight handshake, not Xiaomi touch modes.
+    TF_FOD_GENERATION            = 0x4d4601,
+    TF_FOD_READY                 = 0x4d4602,
+    TF_FOD_FINISH                = 0x4d4603,
     TF_GET_INTERFACE_HASH        = 0x00fffffe,
     TF_GET_INTERFACE_VERSION     = 0x00ffffff,
 };
@@ -839,6 +816,29 @@ static void stubOnDestroy(void *) {}
 static binder_status_t touchFeatureOnTransact(
         AIBinder *, transaction_code_t code, const AParcel *in, AParcel *out) {
     switch (code) {
+        case TF_FOD_GENERATION:
+        case TF_FOD_READY:
+        case TF_FOD_FINISH: {
+            if (AIBinder_getCallingUid() != 1000) return STATUS_PERMISSION_DENIED;
+            if (code == TF_FOD_GENERATION) {
+                binder_status_t st = writeOkStatus(out);
+                return st == STATUS_OK ? AParcel_writeInt64(out, fodCaptureGeneration()) : st;
+            }
+            int64_t gen;
+            int32_t value;
+            if (AParcel_readInt64(in, &gen) != STATUS_OK || gen <= 0 ||
+                AParcel_readInt32(in, &value) != STATUS_OK) return STATUS_BAD_VALUE;
+            if (code == TF_FOD_READY) {
+                int32_t doze;
+                if (AParcel_readInt32(in, &doze) != STATUS_OK) return STATUS_BAD_VALUE;
+                fodOverlayReady(gen, value, doze != 0);
+            } else {
+                if (value < -1 || value > 1) return STATUS_BAD_VALUE;
+                fodCaptureFinished(gen, value);
+            }
+            return STATUS_OK; // one-way notifications from system_server
+        }
+
         case TF_GET_MODE_CUR_VALUE: {
             int32_t touchId = 0, mode = 0;
             (void)AParcel_readInt32(in, &touchId);

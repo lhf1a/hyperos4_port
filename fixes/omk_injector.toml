@@ -1,0 +1,47 @@
+# Default CustomMyKeymint (OMK) injector scope for Meizu 20 INFINITY (m2392) HyperOS 4.
+# Targets Google Play/Cross-Device, Flyme Wallet/UnionPay CUPTSM, and attestation checkers.
+
+version = 1
+
+scoop = [
+  "io.github.vvb2060.keyattestation",
+  "com.google.android.gsf",
+  "com.google.android.gms",
+  "com.google.ambient.streaming",
+  "com.android.vending",
+  "com.eltavine.duckdetector",
+  "com.google.android.apps.adm",
+  "com.google.android.apps.walletnfcrel",
+  "com.flyme.bxcamera",
+  "com.flyme.smartcard",
+  "com.meizu.account",
+  "com.meizu.account.pay",
+  "com.meizu.mznfcpay",
+  "com.unionpay.tsmservice",
+]
+
+[main]
+enabled = true
+log_level = "info"
+attestation_generation_delay_ms = 0
+operation_start_delay_ms = 0
+
+[filter]
+enabled = true
+deny_packages = []
+block_android_package = true
+allow_unknown_package = false
+
+[filter.system_app_contexts]
+
+[intercept]
+get_security_level = true
+get_key_entry = true
+update_subcomponent = true
+list_entries = true
+delete_key = true
+grant = true
+ungrant = true
+get_number_of_entries = true
+list_entries_batched = true
+get_supplementary_attestation_info = true

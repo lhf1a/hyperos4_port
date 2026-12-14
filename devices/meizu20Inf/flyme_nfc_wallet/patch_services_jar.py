@@ -4,7 +4,7 @@ Patch HyperOS 4 /system/framework/services.jar and build /system/framework/meizu
   1) Build meizu-brand-compat.jar (MeizuAppComponentFactory) for per-process
      Build.BRAND/MANUFACTURER="meizu" spoofing on the 5 Flyme Wallet/UPTsm/SmartCard apps.
   2) Compile MeizuCompatHelper.java -> classes5.dex in services.jar.
-  3) Patch classes3.dex in services.jar:
+  3) Patch services.jar (including HIDL capture-end notifications to MeizuFodSpotlight):
      - ScanPackageUtils.collectCertificatesLI: skip digest verification ONLY for
        /system/app/NQNfcNci (com.android.nfc) and /system/app/SecureElement (com.android.se)
        so their transplanted Xiaomi platform V3 certs remain intact.
@@ -268,6 +268,31 @@ def patch_display_brightness_mapping_config(smali_path: str) -> None:
         f.write(text)
 
 
+FINGERPRINT = "com/android/server/biometrics/sensors/fingerprint"
+HIDL_CALLBACK = FINGERPRINT + "/hidl/HidlToAidlCallbackConverter"
+
+
+def patch_fod_callbacks(smali_path: str) -> None:
+    """End optical illumination on capture, not on eventual UI/session teardown.
+    Leave the original HIDL -> MIUI callback arguments and dispatch untouched.
+    """
+    with open(smali_path, encoding="utf-8") as f:
+        text = f.read()
+    for signature, registers, hook in (
+        ("onAcquired_2_2(JII)V", "p3, p4", "onHidlAcquired(II)V"),
+        ("onAuthenticated(JIILjava/util/ArrayList;)V", "p3", "onHidlAuthenticated(I)V"),
+        ("onEnrollResult(JIII)V", "p5", "onHidlEnrollResult(I)V"),
+        ("onError(JII)V", "", "onHidlError()V"),
+    ):
+        # Keep .param and signature annotations ahead of the new instruction.
+        method = r"^\.method public " + re.escape(signature) + r"\n(?:(?!^\.end method).)*?(?=^    \.line )"
+        call = f"    invoke-static {{{registers}}}, L{FINGERPRINT}/MeizuFodSpotlight;->{hook}\n\n"
+        text, count = re.subn(method, lambda m: m[0] + call, text, flags=re.M | re.S)
+        assert count == 1, f"Expected one fingerprint {signature} entry, got {count}"
+    with open(smali_path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit(f"Usage: {sys.argv[0]} <system_dir (e.g. work_build/system/system)>")
@@ -307,8 +332,12 @@ def main() -> None:
             ss_dex_name = None
             bc_dex_name = None
             disp_dex_name = None
+            fp_dex_name = None
             for n in dex_names:
                 d = zin.read(n)
+                if f"L{HIDL_CALLBACK};".encode() in d:
+                    assert fp_dex_name is None, "Ambiguous fingerprint HIDL callback DEX"
+                    fp_dex_name = n
                 if b"Lcom/android/server/pm/ScanPackageUtils;" in d:
                     assert b"Lcom/android/server/pm/InstallPackageHelper;" in d, (
                         "ScanPackageUtils and InstallPackageHelper unexpectedly in different DEX files"
@@ -330,7 +359,8 @@ def main() -> None:
                 "DisplayDeviceConfig/DisplayBrightnessMappingConfig not found in services.jar"
             )
 
-            dex_targets = sorted({pm_dex_name, ss_dex_name, bc_dex_name, disp_dex_name})
+            assert fp_dex_name is not None, "Fingerprint HIDL callback not found in services.jar"
+            dex_targets = sorted({pm_dex_name, ss_dex_name, bc_dex_name, disp_dex_name, fp_dex_name})
             orig_dex_paths = {}
             for dn in dex_targets:
                 p = os.path.join(tmp, f"orig_{dn}")
@@ -351,6 +381,8 @@ def main() -> None:
             dex_apis[dn] = api
             smali_dir = os.path.join(tmp, f"smali_{dn}")
             subprocess.check_call(["baksmali", "d", "-a", str(api), orig_dex_paths[dn], "-o", smali_dir])
+            if dn == fp_dex_name:
+                patch_fod_callbacks(os.path.join(smali_dir, HIDL_CALLBACK + ".smali"))
             if dn == pm_dex_name:
                 patch_scan_package_utils(
                     os.path.join(smali_dir, "com/android/server/pm/ScanPackageUtils.smali")

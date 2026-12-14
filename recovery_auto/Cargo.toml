@@ -1,0 +1,22 @@
+[package]
+name = "m2392-auto"
+version = "1.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "update-binary"
+path = "updater.rs"
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+sha2 = "0.10.9"
+skyward-lp = {path = "../../m2392-bootmanager/skyward-v6/build/skyward/crates/skyward-lp"}
+zip = {version = "=8.6.0", default-features = false}
+zstd = {version = "=0.14.3", default-features = false}
+
+[profile.release]
+strip = true
+panic = "abort"
