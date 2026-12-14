@@ -62,10 +62,12 @@ diff -Nur original/devices/meizu20Inf/displayconfig/display_id_46309464255416864
 diff -Nur original/devices/meizu20Inf/fod_spotlight/MeizuColor.java MODIFIED_FILE/devices/meizu20Inf/fod_spotlight/MeizuColor.java
 --- original/devices/meizu20Inf/fod_spotlight/MeizuColor.java	1970-01-01 08:00:00.000000000 +0800
 +++ MODIFIED_FILE/devices/meizu20Inf/fod_spotlight/MeizuColor.java	2026-12-14 16:17:20.631048243 +0800
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,299 @@
 +package com.android.server.display;
 +
++import android.content.ContentResolver;
 +import android.content.Context;
++import android.database.ContentObserver;
 +import android.hardware.Sensor;
 +import android.hardware.SensorEvent;
 +import android.hardware.SensorEventListener;
@@ -74,6 +76,7 @@ diff -Nur original/devices/meizu20Inf/fod_spotlight/MeizuColor.java MODIFIED_FIL
 +import android.os.Binder;
 +import android.os.Handler;
 +import android.os.Process;
++import android.provider.Settings;
 +import android.util.Log;
 +import android.view.Display;
 +
@@ -88,11 +91,15 @@ diff -Nur original/devices/meizu20Inf/fod_spotlight/MeizuColor.java MODIFIED_FIL
 +    private static final int LEVEL = 140, READING_LEVEL = 135;
 +    private static final int READING = 3, PAPER_COLOR = 31, RHYTHM = 54;
 +    private static final int AUTO_READING = 256;
++    private static final int GAME = 19, GAME_LEVEL = 145;
++    private static final String GAME_STYLE = "game_hdr_level";
 +    private static final int EXPERT = 26, TRUE_TONE = 32;
 +    private static MeizuColor instance;  // DisplayFeatureManagerService handler only
 +    private static boolean warned;
 +
 +    private final Handler handler;
++    private final ContentResolver resolver;
++    private ContentObserver gameObserver;
 +    private final DisplayManager displays;
 +    private final SensorManager sensors;
 +    private final Object transforms;
@@ -107,6 +114,7 @@ diff -Nur original/devices/meizu20Inf/fod_spotlight/MeizuColor.java MODIFIED_FIL
 +
 +    private MeizuColor(Context context, Handler h) throws ReflectiveOperationException {
 +        handler = h;
++        resolver = context.getContentResolver();
 +        displays = context.getSystemService(DisplayManager.class);
 +        sensors = context.getSystemService(SensorManager.class);
 +        Class<?> dtm = Class.forName("com.android.server.display.color.DisplayTransformManager");
@@ -119,7 +127,7 @@ diff -Nur original/devices/meizu20Inf/fod_spotlight/MeizuColor.java MODIFIED_FIL
 +    // profile; MISettings may preview individual expert cookies when it is active.
 +    public static void effect(Context context, Handler h, int mode, int value, int cookie) {
 +        if (h == null || (mode != EXPERT && mode != TRUE_TONE && mode != PAPER_COLOR
-+                && mode != RHYTHM && (mode < 0 || mode > READING))) return;
++                && mode != RHYTHM && mode != GAME && (mode < 0 || mode > READING))) return;
 +        boolean local = Binder.getCallingPid() == Process.myPid();
 +        if (!local && mode != EXPERT) return;
 +        if (mode == EXPERT && (cookie < 0 || cookie > 9)) return;
@@ -130,7 +138,8 @@ diff -Nur original/devices/meizu20Inf/fod_spotlight/MeizuColor.java MODIFIED_FIL
 +                    if (color.transforms == null) return;  // ColorDisplayService not started yet
 +                    instance = color;
 +                }
-+                instance.update(mode, value, cookie, local);
++                if (mode == GAME) instance.updateGame(value);
++                else instance.update(mode, value, cookie, local);
 +            } catch (ReflectiveOperationException | RuntimeException e) {
 +                warnOnce(e);
 +            }
@@ -165,6 +174,45 @@ diff -Nur original/devices/meizu20Inf/fod_spotlight/MeizuColor.java MODIFIED_FIL
 +        // ExpertData is replayed as nine consecutive calls; submit only the last matrix.
 +        handler.removeCallbacks(commit);
 +        handler.post(commit);
++    }
++
++    // HyperOS emits mode 19 only on transitions of screen_game_mode bit 1.
++    // While active, Game Booster may change just the style, without another HAL call.
++    private void updateGame(int requested) throws ReflectiveOperationException {
++        if ((Settings.System.getInt(resolver, "screen_game_mode", 0) & 2) == 0) {
++            setMatrix.invoke(transforms, GAME_LEVEL, (Object) null);
++            if (gameObserver != null) {
++                resolver.unregisterContentObserver(gameObserver);
++                gameObserver = null;
++            }
++            return;
++        }
++        if (gameObserver == null) {
++            ContentObserver observer = new ContentObserver(handler) {
++                @Override public void onChange(boolean selfChange) {
++                    if (gameObserver != this) return; // queued before game exit
++                    try {
++                        updateGame(0);
++                    } catch (ReflectiveOperationException | RuntimeException e) {
++                        warnOnce(e);
++                    }
++                }
++            };
++            resolver.registerContentObserver(Settings.System.getUriFor(GAME_STYLE), false, observer);
++            gameObserver = observer;
++        }
++        // Re-read after registration to cover a switch during the handler hop.
++        int style = Settings.System.getInt(resolver, GAME_STYLE, requested);
++        setMatrix.invoke(transforms, GAME_LEVEL, gameMatrix(style));
++    }
++
++    // m2392 Game Booster: 0 original, 1 vivid, 2 bright, 3 bright + vivid.
++    // No fake HDR: unknown styles remove only the game transform.
++    static float[] gameMatrix(int style) {
++        if (style < 1 || style > 3) return null;
++        float saturation = (style & 1) != 0 ? 1.22f : 1f;
++        float gain = (style & 2) != 0 ? 1.20f : 1f;
++        return rgbMatrix(1, 1, 1, saturation, gain, 0, 0);
 +    }
 +
 +    private void updateWatch() {
@@ -293,6 +341,11 @@ diff -Nur original/devices/meizu20Inf/fod_spotlight/MeizuColor.java MODIFIED_FIL
 +            g -= .055f * Math.abs(warmth);
 +            b -= .22f * Math.max(0, warmth);
 +        }
++        return rgbMatrix(r, g, b, sat, gain, bias, angle);
++    }
++
++    private static float[] rgbMatrix(float r, float g, float b, float sat, float gain,
++                                     float bias, double angle) {
 +        // Hue rotation about neutral grey, followed by Rec.709 saturation and RGB gains.
 +        float[] luma = {.2126f, .7152f, .0722f}, rgb = {r, g, b};
 +        float cos = (float) Math.cos(angle), sin = (float) Math.sin(angle) / 1.7320508f;
