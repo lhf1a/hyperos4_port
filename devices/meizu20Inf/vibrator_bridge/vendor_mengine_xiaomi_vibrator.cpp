@@ -953,9 +953,9 @@ static MEnginePattern translateXiaomiEffectToMEngine(int32_t effectId) {
             p.events[0] = {HE_TYPE_TRANSIENT, 0, 80, 62, 0};
             return p;
 
-        case 7: // MIUI_KEYBOARD / flick.light / scroll.edge — crisp key tick
+        case 7: // MIUI_KEYBOARD (including MIUISecurityInputMethod); flick.light/scroll.edge use 13/19
             p.count = 1; p.nominalDurMs = 10;
-            p.events[0] = {HE_TYPE_TRANSIENT, 0, 62, 82, 0};
+            p.events[0] = {HE_TYPE_TRANSIENT, 0, 82, 82, 0};
             return p;
 
         case 8: // alert / mesh.heavy — heavy single knock
