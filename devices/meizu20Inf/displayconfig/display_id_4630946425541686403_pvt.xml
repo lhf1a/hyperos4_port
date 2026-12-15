@@ -18,6 +18,11 @@ Calibration: Stock Flyme 12.5.1 config_newScreenBrightnessBacklight/Nits (gamma 
 
     <!-- Stock Flyme 12.5.1 m2392 12-bit (0..4095) normalized backlight to nits mapping -->
     <screenBrightnessMap>
+        <!-- Pudding lower bound. Haotian clips at the existing 0.000854597 point. -->
+        <point>
+            <value>0.000366256</value>
+            <nits>1.0</nits>
+        </point>
         <point>
             <value>0.000854597</value>
             <nits>1.8</nits>
