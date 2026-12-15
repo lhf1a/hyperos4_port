@@ -1,0 +1,22 @@
+--- a/port_m2392.sh
++++ b/port_m2392.sh
+@@ -155,6 +155,19 @@
+ echo "=== [2/8] Folding mi_ext and mi_product ==="
+ if [ -d "$DONOR_FS/mi_ext/product" ]; then
+   cp -a "$DONOR_FS/mi_ext/product/." "$PRODUCT/"
++fi
++# HyperOSCustFeatureResolve reads this literal path from system_server.
++# Only expose the configuration subtree; do not mirror /product APKs or overlays.
++if [ -f "$PRODUCT/etc/cust_features/device_features.xml" ] && \
++   [ -f "$PRODUCT/etc/cust_features/cust_sim_features.xml" ]; then
++  cust_path="$WORK_BUILD/system/mi_ext/product/etc/cust_features"
++  mkdir -p "$(dirname "$cust_path")"
++  if [ -L "$cust_path" ]; then
++    [ "$(readlink "$cust_path")" = /product/etc/cust_features ] || { echo "Conflicting symlink: $cust_path" >&2; exit 1; }
++  elif [ ! -e "$cust_path" ]; then
++    ln -s /product/etc/cust_features "$cust_path"
++  fi
++  unset cust_path
+ fi
+ if [ -d "$PRODUCT/ai/taiyi" ]; then
+   # AIService (Taiyi) hardcodes /mi_ext/product/ai/taiyi when scanning prebuilt
