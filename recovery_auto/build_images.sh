@@ -11,6 +11,26 @@ R=$D/thermal
 mkdir "$R"
 grep -qx 'KREL=6.18.33-android17-6-lhf1a-ga87bd5d230b8' "$K/dist/variant.txt"
 grep -qx 'MILLET=1' "$K/dist/variant.txt"
+grep -qx 'VARIANT=root' "$K/dist/variant.txt"
+# After cleanup accept only the exact V5/V6 boot images and the matching
+# vendor modules from the verified 20261214 Auto release.
+if [[ ! -f $KOUT/.config || ! -d $K/staging ]]; then
+  frozen=${AUTO_VENDOR_DLKM:-$W/build_k618_auto_v56/vendor_dlkm.img}
+  [[ -s $frozen ]] || { echo "Missing V5/V6 build tree and pinned AUTO_VENDOR_DLKM: $frozen" >&2; exit 1; }
+  test ! -e "$D/kdist"
+  mkdir "$D/kdist"
+  cp "$K/dist"/{boot.img,dtbo.img,vendor_boot.img,system_dlkm.img,variant.txt} "$D/kdist/"
+  cp "$frozen" "$D/kdist/vendor_dlkm.img"
+  (cd "$D/kdist" && sha256sum -c - <<'EOF'
+89a18010e4978b8748f7c32787a564be8a0e5d0f95b969b47683fc2bdb2fd5be  boot.img
+b820364f8b16234441e90bff90091ccebafe0c24b2860d74c2a2294de6facfcc  dtbo.img
+08632bd4d14638c2d66927494e3e329875824c5b00f22dff7390001198ed00f7  vendor_boot.img
+d74a438f5edc6a17d685fb625b0ccec0d057331bd6041dc57aa81722aab7b7a2  system_dlkm.img
+e46a152849c9ac515bcc67290717fb6489594cd810f193fcd1f6e1f39b461f7c  vendor_dlkm.img
+EOF
+  )
+  exec bash "$P/recovery_auto/port.sh" "$D"
+fi
 grep -qx 'CONFIG_KSU=y' "$KOUT/.config"
 export ANDROID_SDK_ROOT=$HOME/nte-ue-gradle/sdk
 export ANDROID_BUILD_TOOLS=$ANDROID_SDK_ROOT/build-tools/35.0.1

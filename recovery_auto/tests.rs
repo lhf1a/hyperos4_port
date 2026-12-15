@@ -8,7 +8,23 @@ fn manager() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../m2392-bootmanager")
 }
 fn old(part: &str) -> File {
-    File::open(manager().join(format!("build/disk/{part}.raw"))).unwrap()
+    // Only the first MiB of each original LP is needed. On cleaned hosts use
+    // the archived metadata, never the new super being tested.
+    let raw = manager().join(format!("build/disk/{part}.raw"));
+    if raw.exists() {
+        return File::open(raw).unwrap();
+    }
+    let header = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../build_k618_auto_v56/{part}.header"));
+    let file = File::open(header).expect("missing original V5/V6 LP fixture");
+    let expected = match part {
+        "hyperos" => "531b619889f0b645dcba94792d438f77a65ec469812460f7092d1b87b669b938",
+        "pixelos" => "99ba39b47b1481777e005298039ba3d3ad5edc049f24d15ee746eea7e40a72f2",
+        _ => panic!("unexpected fixture"),
+    };
+    let data = bytes(&file, 0, 1 << 20).unwrap();
+    assert_eq!(format!("{:x}", Sha256::digest(data)), expected);
+    file
 }
 fn sparse(len: u64) -> File {
     use std::sync::atomic::{AtomicUsize, Ordering};

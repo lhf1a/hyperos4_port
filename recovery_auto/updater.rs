@@ -550,7 +550,7 @@ fn run(zfile: &str, out: &File) -> Result<()> {
         z: ZipArchive::new(File::open(zfile)?)?,
         items: payload()?,
     };
-    s.message(&format!("m2392 / OS4.0.4.0 / slot A: {mode:?}"));
+    s.message(&format!("m2392 / {} / slot A: {mode:?}", env!("AUTO_OS_VERSION")));
     s.check()?;
     ensure!(probe()? == mode, "layout changed while verifying");
     let mut files = vec![];

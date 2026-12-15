@@ -51,6 +51,13 @@ for f in "${REQUIRED[@]}"; do
   [ -f "$f" ] || { echo "ERROR: missing required image: $f" >&2; exit 1; }
 done
 
+# Do not relabel old --images input as pudding.
+guard=$(mktemp -d "$D/check-version.XXXXXXXX")
+"$WS/work/ref/hyperos_oneplus/bin/Linux/x86_64/extract.erofs" -s -T1 \
+  -i "$OUT_PARTS/product.img" -o "$guard" -X etc/build.prop >/dev/null
+grep -Fxq "ro.mi.os.version.incremental=$AUTO_INCREMENTAL" "$guard/product/etc/build.prop" || {
+  echo "Expected pudding $AUTO_INCREMENTAL product.img" >&2; exit 1;
+}
 mkdir "$D/chunks"
 echo "=== [1/5] Building raw super_raw.img (lpmake -F) for streaming ==="
 SYS_IMG="$OUT_PARTS/system.img"

@@ -10,7 +10,7 @@ def sha(x):return hashlib.sha256(x).hexdigest()
 def img(part):
     return (d/'kdist' if part.endswith('_dlkm') else images/'partitions')/(part+'.img')
 def get(part,name):
-    sp.run([extract,'-i',img(part),'-o',folder,'-T1','-s','-X',name],stdout=sp.DEVNULL,check=True)
+    sp.run([extract,'-i',img(part),'-o',folder,'-T1','-s','-f','-X',name],stdout=sp.DEVNULL,check=True)
     data=(folder/part/name).read_bytes()
     print(sha(data),part+'/'+name)
     return data
@@ -70,7 +70,33 @@ for line in ['persist.service.adb.enable=1','persist.service.debuggable=1','pers
 assert sha(get('vendor','lib64/libgrallocutils.so'))=='78380a12d4333b7fd0cd2bd65d6745639d2d4742c158c56336cafd4fb3fbd204'
 assert sha(get('vendor','bin/hw/android.hardware.thermal@2.0-service.qti-v2'))=='9aabb087244510b35ec5de95458bca0febeb2bbabc12559824cac0fcb58dbcfa'
 assert get('vendor','bin/hw/vendor.meizu.fod_bridge')==P('devices/meizu20Inf/fod_bridge/vendor.meizu.fod_bridge').read_bytes()
-assert sha(get('system','system/framework/framework.jar'))=='5476790df980239b2a848123d07177d6e6532f79164fbc4c1313ea37e62027dc'
+# Check the actual EROFS output. DEX writer ordering varies across builds;
+# pin all other entries, plus the disassembled class touched in classes4.
+get('system','system/framework/framework.jar')
+with zipfile.ZipFile(folder/'system/system/framework/framework.jar') as jar:
+    assert jar.testzip() is None and len(jar.namelist()) == 100
+    assert sha(b''.join(jar.read(n) for n in sorted(jar.namelist()) if n!='classes4.dex'))=='69e52ce81a9206fdd64f465dcfec85bde72b7f96d436bb132134651bafc05d65'
+    dex=jar.read('classes4.dex')
+    assert b'com.miui.securitycenter:ui' in dex
+    import tempfile
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        work=P(tmp)
+        (work/'classes4.dex').write_bytes(dex)
+        sp.run(['baksmali','d','--classes','Landroid/view/Display;','-o',work/'smali',work/'classes4.dex'],check=True)
+        assert sha((work/'smali/android/view/Display.smali').read_bytes())=='f6442d003c056eda1518bcd9108d073cc82ae7539a0074d47b5aad8c6d639286'
+import xml.etree.ElementTree as ET
+props=get('product','etc/build.prop').decode().splitlines()
+assert 'ro.mi.os.version.incremental='+os.environ['AUTO_INCREMENTAL'] in props
+assert 'ro.build.version.security_patch=2026-11-01' in props
+assert sha(get('product','overlay/MiuiDefaultConfigOverlay.apk'))=='5b2b699447df8f42e5200e572f7d2b1e3285906aed6c726c374a341b3828dde6'
+for rel in ('etc/cust_features','ai/taiyi'):
+    link='mi_ext/product/'+rel
+    sp.run([extract,'-i',img('system'),'-o',folder,'-s','-T1','-f','-X',link],stdout=sp.DEVNULL,check=True)
+    assert os.readlink(folder/'system'/link)=='/product/'+rel
+sim=ET.fromstring(get('product','etc/cust_features/cust_sim_features.xml'))
+carrier=sim.find("./cust_feature[@mcc='460'][@mnc='15']")
+assert carrier.findtext("bool[@name='support_lte_and_nr_only']")=='true'
+print('pudding: OS, overlay, carrier path, 46015 and game dock verified')
 get('system','system/framework/services.jar')
 get('system_ext','framework/miui-services.jar')
 with zipfile.ZipFile(folder/'system_ext/framework/miui-services.jar') as jar:
@@ -90,12 +116,14 @@ cil=get('system_ext','etc/selinux/userdebug_plat_sepolicy.cil').decode()
 assert '(allow shell su (process (transition)))' not in cil
 assert '(allow adbd su (process (dyntransition)))' in cil
 assert '(allow init su (process (transition)))' in cil
-assert 'ro.vendor.build.security_patch=2026-10-01' in v.decode().splitlines()
+assert 'ro.vendor.build.security_patch=2026-11-01' in v.decode().splitlines()
 for proxy in ('lib64/hw/vulkan.df_proxy.so','lib64/egl/libEGL_df_proxy.so','lib64/egl/libGLESv2_df_proxy.so'):
     assert get('vendor',proxy).startswith(b'\x7fELF')
 assert b'912' in get('product','etc/device_features/meizu20Inf.xml')
 for suffix in ('','_pvt'):
     b=get('product','etc/displayconfig/display_id_4630946425541686403'+suffix+'.xml')
+    assert b'<value>0.000366256</value>' in b
+    assert b == get('vendor','etc/displayconfig/display_port_131'+suffix+'.xml')
     for s in (b'<width>912',b'<width>1368',b'<height>2128',b'<height>3192'):assert s in b
 assert sha(get('product','data-app/com.resukisu.resukisu-1/com.resukisu.resukisu-1.apk'))=='9766b743dc674cb6f9b5224d1eaaa80561e292ba3a2920c55e0dd088101f1daa'
 get('product','priv-app/AmbientStreaming/base.apk')

@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Isolate pudding-specific path and display changes from the classic port.
+# Build the protected pudding profile in a fresh tree. Never flash a device.
 set -euo pipefail
 mode=${1:---check}
-if (( $# > 1 )) || [[ $mode != --check && $mode != --recovery ]]; then
-  echo 'Usage: [KDIST=/path/to/root-prod/dist] ./build_pudding_prod.sh [--check|--recovery]' >&2
+if (( $# > 1 )) || [[ $mode != --check && $mode != --recovery && $mode != --fastboot && $mode != --both ]]; then
+  echo 'Usage: [KDIST=/path/to/root-prod/dist] ./build_pudding_prod.sh [--check|--recovery|--fastboot|--both]' >&2
   exit 2
 fi
 
 base=$(cd "$(dirname "$0")" && pwd -P)
 work=$(cd "$base/.." && pwd -P)
-KDIST=$(realpath -e "${KDIST:-$work/build_k618_root_20261214/dist}")
+default_dist="$work/build_k618_root_pudding_prod/dist"
+[[ -d $default_dist ]] || default_dist="$work/build_k618_root_20261214/dist"
+KDIST=$(realpath -e "${KDIST:-$default_dist}")
 export KDIST
 for flag in VARIANT=root MILLET=1 SERIAL_CONSOLE=0; do
   grep -Fxq "$flag" "$KDIST/variant.txt" || { echo "Expected $flag in $KDIST/variant.txt" >&2; exit 1; }
@@ -18,18 +20,22 @@ for image in boot dtbo vendor_boot vendor_dlkm system_dlkm; do
   test -s "$KDIST/$image.img" || { echo "Missing $KDIST/$image.img" >&2; exit 1; }
 done
 
-export DONOR_FS="$work/pudding_os4/fs" DONOR_IMG="$work/pudding_os4/images"
+export DONOR_FS="${DONOR_FS:-$work/pudding_os4/fs}" DONOR_IMG="${DONOR_IMG:-$work/pudding_os4/images}"
 version=4.0.8.0
 test -s "$DONOR_IMG/init_boot.img"
 grep -Fqx "ro.mi.os.version.incremental=OS$version.XPCCNXM" \
-  "$DONOR_FS/mi_ext/etc/build.prop" "$DONOR_FS/product/etc/build.prop" || {
+  "$DONOR_FS/mi_ext/etc/build.prop" || {
   echo 'Expected pudding OS4.0.8.0.XPCCNXM donor' >&2
+  exit 1
+}
+grep -Fxq "ro.product.build.version.incremental=OS$version.XPCCNXM" "$DONOR_FS/product/etc/build.prop" || {
+  echo 'Expected matching pudding product build' >&2
   exit 1
 }
 
 port=$(mktemp -d "$work/build_k618_pudding_prod.XXXXXX")
 echo "Port copy: $port"
-cp -a "$base"/{devices,fixes,lib,port_m2392.sh,pack_orangefox_zip.sh} "$port/"
+cp -a "$base"/{devices,fixes,lib,port_m2392.sh,pack_orangefox_zip.sh,pack_fastboot_zip.sh,FLASHING_README.md} "$port/"
 ln -s "$base/stock_erofs" "$port/stock_erofs"
 cd "$port"
 export OUT="$port/out" WORK_BUILD="$port/work_build" STAGE="$port/recovery_stage"
@@ -38,10 +44,13 @@ export INCLUDE_KSU_MODULES=0 INCLUDE_AMBIENT_STREAMING=1 ENABLE_BUILTIN_PIF=1
 
 dev=devices/meizu20Inf
 test -f "$dev/pif_hooks/patch_framework_pif.py"
-patch --batch --fuzz=0 -p1 < "$dev/cust_features/m2392-cust-path.patch"
-python3 -B "$dev/game_dock/stage_game_dock.py" "$port/port_m2392.sh"
+# The port now owns both fixes. Never re-apply the historical staging patches.
+test -s "$dev/game_dock/patch_game_rotation.py"
+test "$(grep -Ec '^ +python3 -B .*game_dock/patch_game_rotation.py' port_m2392.sh)" = 1
+test "$(grep -Fc 'ln -s /product/etc/cust_features' port_m2392.sh)" = 1
 bash -n port_m2392.sh
 bash -n pack_orangefox_zip.sh
+bash -n pack_fastboot_zip.sh
 bash "$dev/display_overlay/build.sh"
 rro="$dev/display_overlay/Meizu20InfDisplayMiuiOverlay.apk"
 if [[ $mode == --check ]]; then
@@ -61,11 +70,30 @@ test -s "$WORK_BUILD/product/etc/cust_features/cust_sim_features.xml"
 test -s "$WORK_BUILD/product/etc/cust_features/device_features.xml"
 
 day=$(date +%Y%m%d)
-export ZIP_NAME="HyperOS4-m2392-k618-OS$version-root-prod-$day-Recovery.zip"
+prefix="HyperOS4-m2392-k618-OS$version-root-prod-$day"
 export BUILD_LABEL="HyperOS 4 OS$version.XPCCNXM | pudding | m2392 k618 root-prod $day"
-bash ./pack_orangefox_zip.sh
-cd "$OUT"
-sha256sum -c "$ZIP_NAME.sha256"
-sha256sum "$ZIP_NAME" > "$ZIP_NAME.sha256"
-sha256sum -c "$ZIP_NAME.sha256"
-echo "Recovery ZIP: $OUT/$ZIP_NAME"
+package() {
+  local name=$1 script=$2 stage=$3
+  ZIP_NAME="$name" STAGE="$stage" bash "$script"
+  (
+    cd "$OUT"
+    sha256sum -c "$name.sha256"
+    sha256sum "$name" > "$name.sha256"
+    sha256sum -c "$name.sha256"
+  )
+  echo "Verified: $OUT/$name"
+}
+if [[ $mode == --recovery || $mode == --both ]]; then
+  package "$prefix-Recovery.zip" ./pack_orangefox_zip.sh "$port/recovery_stage"
+fi
+if [[ $mode == --fastboot || $mode == --both ]]; then
+  # The Windows packer expands BUILD_LABEL in unquoted title/echo lines.
+  export BUILD_LABEL="HyperOS 4 OS$version.XPCCNXM - pudding - m2392 k618 root-prod $day"
+  suffix=Fastboot
+  if [[ ${INCLUDE_RECOVERY:-1} == 1 ]]; then suffix=Fastboot-SkywardRec; fi
+  if [[ -z ${README_SRC:-} ]]; then
+    sed "s/OS4\.0\.4\.0\.XOBCNXM/OS$version.XPCCNXM/g" FLASHING_README.md > pudding-flashing.md
+    export README_SRC="$port/pudding-flashing.md"
+  fi
+  package "$prefix-$suffix.zip" ./pack_fastboot_zip.sh "$port/fastboot_stage"
+fi

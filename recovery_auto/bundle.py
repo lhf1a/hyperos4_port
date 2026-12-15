@@ -11,7 +11,7 @@ raw = chunks/'super.raw'
 table = chunks/'table.txt'
 installer = D/'cargo/aarch64-linux-android/release/update-binary'
 block = 32 << 20
-target = 'HyperOS4-OS4.0.4.0-m2392-k618-Auto-'+D.name.split('_')[2].split('.')[0]+'.zip'
+target = 'HyperOS4-'+os.environ['AUTO_OS_VERSION']+'-m2392-k618-Auto-'+D.name.split('_')[2].split('.')[0]+'.zip'
 images = ['dtbo','vendor_boot','init_boot','vbmeta_system','vbmeta','boot']
 
 def sha(buf):

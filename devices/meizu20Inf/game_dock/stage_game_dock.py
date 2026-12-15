@@ -18,6 +18,9 @@ def main():
         'python3 -B "$DEV_DIR/game_dock/patch_game_rotation.py" '
         '"$SYS/framework/framework.jar" "$DEV_DIR/pif_hooks/patch_framework_pif.py"\n'
     )
+    # Older isolated wrappers still call this helper on the native pudding port.
+    if original.count(call) == 1 and original.count(anchor) == 1 and original.index(call) < original.index(anchor):
+        return
     if original.count(anchor) != 1 or call in original:
         sys.exit("Unexpected framework synchronization site")
     port.write_text(original.replace(anchor, call + anchor))

@@ -4,19 +4,21 @@ set -Eeuo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="$(cd "$HERE/../.." && pwd)"
 
-DONOR="${DONOR:-haotian}"
-_USER_DONOR_FS="${DONOR_FS:-${HAOTIAN_FS:-}}"
-_USER_DONOR_IMG="${DONOR_IMG:-${HAOTIAN_IMG:-}}"
+# Old callers may identify the donor solely by HAOTIAN_FS / HAOTIAN_IMG.
+if [[ -z ${DONOR:-} && -z ${DONOR_FS:-} && -z ${DONOR_IMG:-} && -n ${HAOTIAN_FS:-}${HAOTIAN_IMG:-} ]]; then
+  DONOR=haotian
+fi
+DONOR="${DONOR:-pudding}"
 FLYME_FS="$WS/work/flyme12.5.1/fs"
 FLYME_IMG="$WS/work/flyme12.5.1/images"
 STOCK_EROFS="$HERE/stock_erofs"
-KDIST="${KDIST:-$WS/work/build_k618/dist}"
+KDIST="${KDIST:-}"
 
 WORK_BUILD="${WORK_BUILD:-$HERE/work_build}"
 OUT="${OUT:-$HERE/out}"
 OUT_PARTS="$OUT/partitions"
 
-INCLUDE_SU_MANAGER="${INCLUDE_SU_MANAGER:-0}"
+INCLUDE_SU_MANAGER="${INCLUDE_SU_MANAGER:-auto}"
 SU_MANAGER_APK="${SU_MANAGER_APK:-$WS/work/downloads/bakasu/BakaSU-arm64-v8a-release.apk}"
 SU_MANAGER_PKG="${SU_MANAGER_PKG:-com.resukisu.resukisu}"
 SU_MANAGER_NAME="${SU_MANAGER_NAME:-${SU_MANAGER_PKG}-1}"
@@ -79,7 +81,8 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: $(basename "$0") [--donor haotian|pudding] [--profile prod|dev] [--millet|--no-millet] [--with-ksu-modules|--no-ksu-modules] [--with-ambient-streaming|--no-ambient-streaming] [--with-pif|--no-pif]"
+      echo "Usage: $(basename "$0") [--donor pudding|haotian] [--profile prod|dev] [--millet|--no-millet] [--with-ksu-modules|--no-ksu-modules] [--with-ambient-streaming|--no-ambient-streaming] [--with-pif|--no-pif]"
+      echo "Default donor: pudding (OS4.0.8.0.XPCCNXM); --donor haotian selects the legacy donor."
       exit 0
       ;;
     *)
@@ -105,10 +108,49 @@ while IFS='=' read -r _k _v; do
     super_size|super_group_name|super_group_size) printf -v "$_k" '%s' "$_v" ;;
   esac
 done < "$DEV_DIR/device.conf"
-DONOR_FS="${_USER_DONOR_FS:-$WS/work/${DONOR}_os4/fs}"
-DONOR_IMG="${_USER_DONOR_IMG:-$WS/work/${DONOR}_os4/images}"
+case "$DONOR" in
+  pudding) ;;
+  haotian)
+    DONOR_FS="${DONOR_FS:-${HAOTIAN_FS:-}}"
+    DONOR_IMG="${DONOR_IMG:-${HAOTIAN_IMG:-}}"
+    ;;
+  *) echo "ERROR: invalid donor: $DONOR" >&2; exit 2 ;;
+esac
+DONOR_FS="${DONOR_FS:-$WS/work/${DONOR}_os4/fs}"
+DONOR_IMG="${DONOR_IMG:-$WS/work/${DONOR}_os4/images}"
 [ -d "$DONOR_FS/system" ] || { echo "ERROR: missing donor fs at $DONOR_FS" >&2; exit 1; }
 [ -f "$DONOR_IMG/init_boot.img" ] || { echo "ERROR: missing donor init_boot.img at $DONOR_IMG/init_boot.img" >&2; exit 1; }
+
+# Fail before cleaning output directories on an incompatible pudding input.
+if [[ $DONOR == pudding ]]; then
+  grep -Fxq 'ro.mi.os.version.incremental=OS4.0.8.0.XPCCNXM' "$DONOR_FS/mi_ext/etc/build.prop" || {
+    echo "ERROR: unsupported pudding release (expected OS4.0.8.0.XPCCNXM)" >&2; exit 1
+  }
+  test -f "$DEV_DIR/game_dock/patch_game_rotation.py"
+  if [[ -z $KDIST ]]; then
+    if [[ $ENABLE_EARLY_ADB == 0 ]]; then
+      KDIST="$WS/work/build_k618_root_pudding_prod/dist"
+      [[ -d $KDIST ]] || KDIST="$WS/work/build_k618_root_20261214/dist"
+    elif [[ -d $WS/work/build_k618_root_pudding_dev/dist ]]; then
+      KDIST="$WS/work/build_k618_root_pudding_dev/dist"
+    fi
+  fi
+fi
+KDIST="${KDIST:-$WS/work/build_k618/dist}"
+if [[ $INCLUDE_SU_MANAGER == auto ]]; then
+  INCLUDE_SU_MANAGER=0
+  if [[ $DONOR == pudding && -f $KDIST/variant.txt ]] && grep -Fxq VARIANT=root "$KDIST/variant.txt"; then
+    INCLUDE_SU_MANAGER=1
+  fi
+fi
+if [[ $DONOR == pudding && $ENABLE_EARLY_ADB == 0 ]]; then
+  grep -Fxq 'SERIAL_CONSOLE=0' "$KDIST/variant.txt" || {
+    echo 'ERROR: production requires a verified --no-console kernel dist' >&2; exit 1
+  }
+fi
+for img in system_dlkm vendor_dlkm; do
+  [[ -s $KDIST/$img.img ]] || { echo "ERROR: missing $KDIST/$img.img" >&2; exit 1; }
+done
 
 TS="${PORT_TIMESTAMP:-$(date +%s)}"
 OS_VERSION="17.0.0"
@@ -156,9 +198,25 @@ echo "=== [2/8] Folding mi_ext and mi_product ==="
 if [ -d "$DONOR_FS/mi_ext/product" ]; then
   cp -a "$DONOR_FS/mi_ext/product/." "$PRODUCT/"
 fi
+# Pudding resolves SIM features via the original mi_ext path, not /product.
+# Expose only the configuration directory, never the entire product tree.
+if [[ $DONOR == pudding ]]; then
+  for config in device_features.xml cust_features.xml cust_sim_features.xml; do
+    test -s "$PRODUCT/etc/cust_features/$config" || { echo "Missing carrier file: $config" >&2; exit 1; }
+  done
+  cust_path="$WORK_BUILD/system/mi_ext/product/etc/cust_features"
+  mkdir -p "$(dirname "$cust_path")"
+  if [[ -e $cust_path || -L $cust_path ]]; then
+    [[ -L $cust_path && $(readlink "$cust_path") == /product/etc/cust_features ]] || {
+      echo "Conflicting mi_ext path: $cust_path" >&2; exit 1
+    }
+  else
+    ln -s /product/etc/cust_features "$cust_path"
+  fi
+fi
 if [ -d "$PRODUCT/ai/taiyi" ]; then
   # AIService (Taiyi) hardcodes /mi_ext/product/ai/taiyi when scanning prebuilt
-  # configs/models/plugins. Expose only ai/taiyi under /mi_ext/product (not all
+  # configs/models/plugins. Expose ai/taiyi under /mi_ext/product (not all
   # of /product) to avoid duplicate APK/overlay scans.
   mkdir -p "$WORK_BUILD/system/mi_ext/product/ai"
   ln -sfn /product/ai/taiyi "$WORK_BUILD/system/mi_ext/product/ai/taiyi"
@@ -931,6 +989,10 @@ if [ "$ENABLE_BUILTIN_PIF" = "1" ]; then
   mkdir -p "$PRODUCT/etc"
   cp -f "$FIXES/omk_pif_fingerprint.json" "$PRODUCT/etc/pif.json"
   chmod 0644 "$PRODUCT/etc/pif.json"
+fi
+# Apply the verified assistant rotation fix once, before the shared profile sync.
+if [[ $DONOR == pudding ]]; then
+  python3 -B "$DEV_DIR/game_dock/patch_game_rotation.py" "$SYS/framework/framework.jar" "$DEV_DIR/pif_hooks/patch_framework_pif.py"
 fi
 # Modifying framework.jar invalidates the monolithic 29-component prebuilt primary
 # boot image (boot.{art,oat,vdex} + boot-*.{art,oat,vdex}), the mainline extension

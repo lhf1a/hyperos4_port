@@ -1,13 +1,14 @@
 # Pudding: game assistant and carrier configuration
 
 From the HyperOS port directory run `./build_pudding_prod.sh --check` to stage
-the patches and rebuild the display overlays. Use `--recovery` to build the
+the port and rebuild the display overlays. Use `--recovery` to build the
 production Recovery ZIP and its basename SHA-256 file. Neither mode flashes
 a device. Set `KDIST` for a different root + Millet production kernel.
 Each run creates a fresh `work/build_k618_pudding_prod.*` directory. The
-classic port and pack scripts stay unchanged.
+classic packers stay unchanged. The carrier and rotation fixes live in the
+pudding branch of the shared port; do not apply the historical patches again.
 
-The isolated port exposes only `/mi_ext/product/etc/cust_features` as a
+The pudding port exposes only `/mi_ext/product/etc/cust_features` as a
 symlink to the folded product tree. Without this path the telephony service
 returns an empty preference list rather than falling back to the SIM defaults.
 

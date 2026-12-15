@@ -1,4 +1,4 @@
-# m2392 · HyperOS 4 OS4.0.4.0.XOBCNXM · Auto
+# m2392 · HyperOS 4 pudding OS4.0.8.0.XPCCNXM · Auto
 
 只有一个系统 ZIP。Skyward-V6-m2392-ManualZIP.img 是配套的独立 Recovery，不是第二个系统包，ZIP 不会安装或覆盖它。仅用于已解锁的魅族 20 INFINITY（mars / m2392），物理 A 槽、本工作区的 256 GB 原始分区几何。不要切换 B、使用 fastbootd 或重新上锁。没有真机试刷本次构建。
 
@@ -20,10 +20,14 @@
 
 ## 集成和验证边界
 
-- 小米互传嵌套 Intent 数组处理、FOD 回调与光斑时序同步、1368×3192 / 912×2128 分辨率与色彩护眼、YV12 分配、VBAT 和 IBAT 上报、配套 thermal-users 与 `df_gpu_vfs.ko`（内置于 `vendor_dlkm` 自动加载，单双系统均生效）、原生 `device_faker_gfx` vendor sphal 代理库、Google 跨设备服务（`AmbientStreaming` + 特权/默认权限/功耗白名单）、`userdebug_plat_sepolicy.cil` 移除 `shell -> su` 转换（保留 `adbd -> su` / `init -> su`）、`ro.vendor.build.security_patch=2026-10-01` 对齐以及 BakaSU 管理器路径。沿用与双系统 V5/V6 内核 ABI 一致的 `6.18.33-android17-6-lhf1a-ga87bd5d230b8` Millet 基线。
-- 默认首启 KSU 模块与配置种子（`/product/etc/m2392_ksu` + `m2392-ksu-seed.sh`）：自动安装 Zygisk Next 1.5.3、CustomMyKeymint 1.4.6(291)、HMA-OSS（含 Duck Detector 黑名单与 `com.termux` 隐藏）、FuseHide 1.222、Device Faker GFX v1.7.0 及 OverlayFS MetaModule 1.3.1；预置 BakaSU（`selinux_hide=1`、`shell_su_adb_only=1`、`adb_root=1`）、SUSFS、OMK 作用域/离线 PIF（`mustang_beta`）/SOTER Forge/本地 `keybox.xml` 与 `boot_hash` 同步；dev 模式下同时预置 Zygote 前 `ro.debuggable` 一致性脚本并保留早期 ADB 与 `adb root`。
-- 已做主机端 ZIP64、分块 SHA、分区镜像解包校验与单/双系统模拟写入回读测试，以及 Skyward 手动安装确认测试。主机端验证不代替真机启动和实测。
+- 基于 pudding，包含普通屏及 PVT 亮度曲线、OPR 资源、运营商网络类型配置路径与游戏助手横屏旋转修复。维持 Auto 的开发配置、V5/V6 内核 ABI 和单／双系统边界，不混用经典 production 内核。
+
+- 小米互传嵌套 Intent 数组处理、FOD 回调与光斑时序同步、1368×3192 / 912×2128 分辨率与色彩护眼、YV12 分配、VBAT 和 IBAT 上报、配套 thermal-users 与 `df_gpu_vfs.ko`（内置于 `vendor_dlkm` 自动加载，单双系统均生效）、原生 `device_faker_gfx` vendor sphal 代理库、Google 跨设备服务（`AmbientStreaming` + 特权/默认权限/功耗白名单）、`userdebug_plat_sepolicy.cil` 移除 `shell -> su` 转换（保留 `adbd -> su` / `init -> su`）、`ro.vendor.build.security_patch=2026-11-01` 对齐以及 BakaSU 管理器路径。沿用与双系统 V5/V6 内核 ABI 一致的 `6.18.33-android17-6-lhf1a-ga87bd5d230b8` Millet 基线。
+- 默认首启 KSU 模块与配置种子（`/product/etc/m2392_ksu` + `m2392-ksu-seed.sh`）：自动安装 Zygisk Next 1.5.3、CustomMyKeymint 1.4.6(291)、HMA-OSS（含 Duck Detector 黑名单与 `com.termux` 隐藏）、FuseHide 1.222、Device Faker GFX v1.7.0 及 OverlayFS MetaModule 1.3.1；预置 BakaSU（`selinux_hide=1`、`shell_su_adb_only=1`、`adb_root=1`）、SUSFS、OMK 作用域/离线 PIF（`mustang_beta`）/SOTER Forge/仅在本地输入存在时打包的 `keybox.xml` 与 `boot_hash` 同步；dev 模式下同时预置 Zygote 前 `ro.debuggable` 一致性脚本并保留早期 ADB 与 `adb root`。
+- 发布前必须通过主机端 ZIP64、分块 SHA、镜像解包、单/双系统模拟写入回读及 Skyward 手动安装确认测试。验证中断时严禁发布。主机端验证不代替真机启动和实测。
 
 ## 本地复建
 
-在 work/hyperos4_port 以原 WSL 构建账户运行 bash pack_recovery_auto.sh。需要本工作区原始供体、20261212 的 build_k618_root（含 out 和 staging）、当前设备模块源码、m2392-bootmanager 的 V5/V6、两个旧 raw 卷以及 skyward-v6/build/skyward 源码树、原 SDK/NDK 和离线 Cargo 缓存。请预留约 70 GiB 临时空间。每次构建使用新的 out_recovery_* 目录；只取其中 release/。修改均作用于临时副本。原 pack_orangefox_zip.sh 仍为旧版单系统脚本。
+在 work/hyperos4_port 以原 WSL 构建账户运行 bash pack_recovery_auto.sh。需要work/pudding_os4 供体、20261212 的 build_k618_root（含 out 和 staging）、当前设备模块源码、m2392-bootmanager 的 V5/V6、两个旧 raw 卷以及 skyward-v6/build/skyward 源码树、原 SDK/NDK 和离线 Cargo 缓存。请预留约 70 GiB 临时空间。每次构建使用新的 out_recovery_* 目录；只取其中 release/。修改均作用于临时副本。pack_orangefox_zip.sh 仍专供经典单系统。--images 不接受旧版本供体。
+
+清理过内核编译目录时可使用冻结输入：work/build_k618_auto_v56/vendor_dlkm.img 必须来自 20261214 Auto 的匹配版本（或显式 AUTO_VENDOR_DLKM）；不从新包自取测试样本。缺少原始双系统测试卷时，使用同目录中的 hyperos.header 与 pixelos.header（原卷各自的首 1 MiB，主机测试有固定摘要）。此目录不纳入 Git。仅在健康的构建盘上，可用 python3 recovery_auto/cache_v56.py <20261214旧Auto包> <20261212旧HyperOS卡刷包> <20261212旧PixelOS单系统包> 重新提取这三份输入。
