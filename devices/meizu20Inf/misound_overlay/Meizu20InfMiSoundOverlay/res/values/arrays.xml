@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Expose Dolby Atmos and None ("misound" routes to zero-overhead NO_PROCESS stub,
+         keeping Dolby Atmos cleanly off on speaker, USB-C, and Bluetooth). -->
+    <string-array name="effect_selector_titles">
+        <item>Dolby Atmos</item>
+        <item>None</item>
+    </string-array>
+    <string-array name="effect_selector_values">
+        <item>dolby</item>
+        <item>misound</item>
+    </string-array>
+</resources>

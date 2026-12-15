@@ -463,10 +463,9 @@ for ovl in Meizu20InfDisplayFrameworkOverlay.apk Meizu20InfDisplaySystemUIOverla
   chmod 0644 "$PRODUCT/overlay/$ovl"
 done
 
-# Static RRO for com.miui.misound: add android:defaultValue="none" on effect_selection
-# DropDownPreference so HeadsetSettingsActivity ("More settings" for USB audio) does
-# not crash with NullPointerException when both Dolby DAX and Dirac/MiSound vendor
-# effects are absent on m2392.
+# Static RRO for com.miui.misound: override only effect_selector_titles/values arrays
+# (never res/xml, avoiding cross-package 0x7f string ID gibberish) to expose only
+# Dolby Atmos (+ Original on headsets) and hide the unused MiSound/Harman Kardon placeholders.
 if [ ! -f "$DEV_DIR/misound_overlay/Meizu20InfMiSoundOverlay.apk" ] || \
    [ -n "$(find "$DEV_DIR/misound_overlay/Meizu20InfMiSoundOverlay" \
                 -type f -newer "$DEV_DIR/misound_overlay/Meizu20InfMiSoundOverlay.apk" 2>/dev/null)" ]; then
@@ -1352,6 +1351,77 @@ if ! grep -q 'vendor\\\.meizu\\\.face_bridge' "$VENDOR/etc/selinux/vendor_file_c
   printf '/(vendor|system/vendor)/bin/hw/vendor\\.meizu\\.face_bridge      u:object_r:vendor_biometricsface_exec:s0\n' >> "$VENDOR/etc/selinux/vendor_file_contexts"
 fi
 
+# Install Pure-SW ARM64 Dolby Atmos DAP + DMS@2.0 + MiSound NO_PROCESS stub
+# Enables native HyperOS 4 MiSound (Sound & Effects -> Dolby Atmos + 10-band Graphic EQ)
+# on m2392's 64-bit HIDL audio HAL without requiring ADSP hardware offload modules.
+bash "$DEV_DIR/dolby/build.sh"
+mkdir -p "$VENDOR/etc/dolby" "$VENDOR/lib64/soundfx"
+cp -f "$DEV_DIR/dolby/prebuilt/bin/hw/vendor.dolby.hardware.dms@2.0-service" \
+      "$VENDOR/bin/hw/vendor.dolby.hardware.dms@2.0-service"
+chmod 0755 "$VENDOR/bin/hw/vendor.dolby.hardware.dms@2.0-service"
+cp -f "$DEV_DIR/dolby/vendor.dolby.hardware.dms@2.0-service.rc" \
+      "$VENDOR/etc/init/vendor.dolby.hardware.dms@2.0-service.rc"
+chmod 0644 "$VENDOR/etc/init/vendor.dolby.hardware.dms@2.0-service.rc"
+cp -f "$DEV_DIR/dolby/vendor.dolby.hardware.dms@2.0-service.xml" \
+      "$VENDOR/etc/vintf/manifest/vendor.dolby.hardware.dms@2.0-service.xml"
+chmod 0644 "$VENDOR/etc/vintf/manifest/vendor.dolby.hardware.dms@2.0-service.xml"
+cp -f "$DEV_DIR/dolby/dax-default.xml" "$VENDOR/etc/dolby/dax-default.xml"
+chmod 0644 "$VENDOR/etc/dolby/dax-default.xml"
+for dlb_so in libdapparamstorage.so libdlbdsservice.so libdlbpreg.so \
+              libstagefright_foundation-v33.so \
+              vendor.dolby.hardware.dms@2.0.so vendor.dolby.hardware.dms@2.0-impl.so; do
+  cp -f "$DEV_DIR/dolby/prebuilt/lib64/$dlb_so" "$VENDOR/lib64/$dlb_so"
+  chmod 0644 "$VENDOR/lib64/$dlb_so"
+done
+for sfx_so in libswdap.so libdlbvol.so libswgamedap.so; do
+  cp -f "$DEV_DIR/dolby/prebuilt/lib64/soundfx/$sfx_so" "$VENDOR/lib64/soundfx/$sfx_so"
+  chmod 0644 "$VENDOR/lib64/soundfx/$sfx_so"
+done
+cp -f "$DEV_DIR/dolby/libmisoundfx_stub.so" "$VENDOR/lib64/soundfx/libmisoundfx_stub.so"
+chmod 0644 "$VENDOR/lib64/soundfx/libmisoundfx_stub.so"
+
+python3 - "$VENDOR/etc/audio/sku_kalama/audio_effects.xml" <<'PYEOF'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+if "9d4921da-8225-4f29-aefa-39537a04bcaa" not in txt:
+    libs = '''        <!--DOLBY DAP + MISOUND STUB-->
+        <library name="dap" path="libswdap.so"/>
+        <library name="dvl" path="libdlbvol.so"/>
+        <library name="gamedap" path="libswgamedap.so"/>
+        <library name="misoundfx" path="libmisoundfx_stub.so"/>
+        <!--DOLBY END-->
+'''
+    effs = '''        <!--DOLBY DAP + MISOUND STUB-->
+        <effect name="dap" library="dap" uuid="9d4921da-8225-4f29-aefa-39537a04bcaa"/>
+        <effect name="dlb_music_listener" library="dvl" uuid="40f66c8b-5aa5-4345-8919-53ec431aaa98"/>
+        <effect name="dlb_ring_listener" library="dvl" uuid="21d14087-558a-4f21-94a9-5002dce64bce"/>
+        <effect name="dlb_alarm_listener" library="dvl" uuid="6aff229c-30c6-4cc8-9957-dbfe5c1bd7f6"/>
+        <effect name="dlb_system_listener" library="dvl" uuid="874db4d8-051d-4b7b-bd95-a3bebc837e9e"/>
+        <effect name="dlb_notification_listener" library="dvl" uuid="1f0091e3-6ad8-40fe-9b09-5948f9a26e7e"/>
+        <effect name="dlb_voice_call_listener" library="dvl" uuid="58d13383-b41d-05df-d94e-bb23db293260"/>
+        <effect name="gamedap" library="gamedap" uuid="3783c334-d3a0-4d13-874f-0032e5fb80e2"/>
+        <effect name="misoundfx" library="misoundfx" uuid="5b8e36a5-144a-4c38-b1d7-0002a5d5c51b"/>
+        <!--DOLBY END-->
+'''
+    assert "    </libraries>\n" in txt and "    </effects>\n" in txt, "unexpected audio_effects.xml layout"
+    txt = txt.replace("    </libraries>\n", libs + "    </libraries>\n", 1)
+    txt = txt.replace("    </effects>\n", effs + "    </effects>\n", 1)
+    p.write_text(txt, encoding="utf-8")
+print("Patched vendor audio_effects.xml with Dolby Atmos SW DAP + MiSound stub.")
+PYEOF
+
+if ! grep -q 'vendor\\\.dolby\\\.hardware\\\.dms@2\\\.0-service' "$VENDOR/etc/selinux/vendor_file_contexts"; then
+  printf '/(vendor|system/vendor)/bin/hw/vendor\\.dolby\\.hardware\\.dms@2\\.0-service      u:object_r:hal_audio_default_exec:s0\n' >> "$VENDOR/etc/selinux/vendor_file_contexts"
+fi
+if ! grep -q '^/data/vendor/dolby' "$VENDOR/etc/selinux/vendor_file_contexts"; then
+  printf '/data/vendor/dolby(/.*)?                                                      u:object_r:vendor_data_file:s0\n' >> "$VENDOR/etc/selinux/vendor_file_contexts"
+fi
+if ! grep -q '^vendor\.dolby\.hardware\.dms::IDms' "$VENDOR/etc/selinux/vendor_hwservice_contexts"; then
+  printf 'vendor.dolby.hardware.dms::IDms                                               u:object_r:hal_dms_hwservice:s0\n' >> "$VENDOR/etc/selinux/vendor_hwservice_contexts"
+fi
+
 # Patch system_ext/framework/miui-services.jar: embed 0%-CPU POLLPRI MeizuFodSpotlight
 # inside system_server and map Goodix GW9628 vendor codes (6,2)/(6,3) for MiuiGxzwIconView
 python3 "$DEV_DIR/fod_spotlight/patch_miui_services.py" \
@@ -1606,6 +1676,36 @@ rules = [
     '(allow vendor_biometricsface gpu_device_33_0 (chr_file (ioctl read write getattr lock append map open watch watch_reads)))',
     '(allow vendor_biometricsface vendor_hal_perf_hwservice (hwservice_manager (find)))',
     '(allow vendor_biometricsface vendor_hal_perf_default (binder (call transfer)))',
+    # Pure-SW Dolby Atmos DMS@2.0 (running in hal_audio_default domain) + AudioFlinger DAX version prop
+    '(type hal_dms_hwservice)',
+    '(roletype object_r hal_dms_hwservice)',
+    '(typeattributeset hwservice_manager_type (hal_dms_hwservice))',
+    '(allow hal_audio_default hal_dms_hwservice (hwservice_manager (add find)))',
+    '(allow hal_audio_default hidl_base_hwservice_33_0 (hwservice_manager (add)))',
+    '(allow hal_audio_default self (binder (call transfer)))',
+    '(allow hal_audio_default vendor_data_file_33_0 (dir (ioctl read write create getattr setattr lock append open watch watch_reads add_name remove_name search)))',
+    '(allow hal_audio_default vendor_data_file_33_0 (file (ioctl read write create getattr setattr lock append map unlink open watch watch_reads)))',
+    '(allow hal_audio_default property_socket_33_0 (sock_file (write)))',
+    '(allow hal_audio_default init_33_0 (unix_stream_socket (connectto)))',
+    '(allow hal_audio_default vendor_audio_prop (property_service (set)))',
+    '(allow hal_audio_default vendor_audio_prop (file (read getattr map open)))',
+    '(allow audioserver_33_0 vendor_audio_prop (file (read getattr map open)))',
+    '(allow audioserver_33_0 hal_dms_hwservice (hwservice_manager (find)))',
+    '(allow mediacodec hal_dms_hwservice (hwservice_manager (find)))',
+    '(allow mediacodec hal_audio_default (binder (call transfer)))',
+    '(allow hal_audio_default mediacodec (binder (call transfer)))',
+    '(allow mediacodec hal_audio_default (fd (use)))',
+    '(allow hal_audio_default mediacodec (fd (use)))',
+    '(allow platform_app_33_0 hal_dms_hwservice (hwservice_manager (find)))',
+    '(allow platform_app_33_0 hal_audio_default (binder (call transfer)))',
+    '(allow hal_audio_default platform_app_33_0 (binder (call transfer)))',
+    '(allow platform_app_33_0 hal_audio_default (fd (use)))',
+    '(allow hal_audio_default platform_app_33_0 (fd (use)))',
+    '(allow system_app_33_0 hal_dms_hwservice (hwservice_manager (find)))',
+    '(allow system_app_33_0 hal_audio_default (binder (call transfer)))',
+    '(allow hal_audio_default system_app_33_0 (binder (call transfer)))',
+    '(allow system_app_33_0 hal_audio_default (fd (use)))',
+    '(allow hal_audio_default system_app_33_0 (fd (use)))',
 ]
 with open(cil_path, "r", encoding="utf-8") as f:
     existing = f.read()
@@ -2156,6 +2256,19 @@ python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/displayconfig/display_port_13
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "overlay/Meizu20InfBiometricOverlay.apk" vendor_overlay_file 0644
 for ovl in Meizu20InfDisplayFrameworkOverlay.apk MiuiDefaultConfigOverlay.apk Meizu20InfDisplaySystemUIOverlay.apk Meizu20InfDisplayPluginOverlay.apk Meizu20InfMiSoundOverlay.apk; do
   python3 "$EROFS_CFG" set "$WORK_BUILD" product "overlay/$ovl" system_file 0644
+done
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "bin/hw/vendor.dolby.hardware.dms@2.0-service" hal_audio_default_exec 0755
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/init/vendor.dolby.hardware.dms@2.0-service.rc" vendor_configs_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/vintf/manifest/vendor.dolby.hardware.dms@2.0-service.xml" vendor_configs_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/dolby" vendor_configs_file 0755
+python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/dolby/dax-default.xml" vendor_configs_file 0644
+for dlb_so in libdapparamstorage.so libdlbdsservice.so libdlbpreg.so \
+              libstagefright_foundation-v33.so \
+              vendor.dolby.hardware.dms@2.0.so vendor.dolby.hardware.dms@2.0-impl.so; do
+  python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/$dlb_so" vendor_file 0644
+done
+for sfx_so in libswdap.so libdlbvol.so libswgamedap.so libmisoundfx_stub.so; do
+  python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/soundfx/$sfx_so" vendor_file 0644
 done
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "bin/hw/vendor.meizu.fod_bridge" hal_fingerprint_default_exec 0755
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/init/vendor.meizu.fod_bridge.rc" vendor_configs_file 0644

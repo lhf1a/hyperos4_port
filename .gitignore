@@ -18,4 +18,6 @@ devices/meizu20Inf/misound_overlay/build/
 devices/meizu20Inf/finddevice_stub/build/
 devices/meizu20Inf/camera_parallel_stub/build/
 devices/meizu20Inf/camera_prop_shim/*.so
+devices/meizu20Inf/dolby/*.so
+devices/meizu20Inf/dolby/prebuilt/
 __pycache__/

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="effect_selector_titles">
+        <item>杜比全景声</item>
+        <item>无</item>
+    </string-array>
+</resources>

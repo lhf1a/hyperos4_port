@@ -17,9 +17,8 @@ if [ -n "${ANDROID_PLATFORM_JAR:-}" ] && [ -f "$ANDROID_PLATFORM_JAR" ]; then
 else
   ANDROID_JAR="/home/kanoyami/nte-ue-gradle/sdk/platforms/android-35/android.jar"
 fi
-DONOR_FS="${DONOR_FS:-$HERE/../../../../haotian_os4/fs}"
+DONOR_FS="${DONOR_FS:-$HERE/../../../../pudding_os4/fs}"
 DONOR_FW_RES="$DONOR_FS/system/system/framework/framework-res.apk"
-DONOR_MISOUND="$DONOR_FS/product/app/MiSound/MiSound.apk"
 if [ -f "$DONOR_FW_RES" ]; then
   FW_RES="$DONOR_FW_RES"
 else
@@ -38,7 +37,6 @@ mkdir -p "$BUILD_DIR"
 "$AAPT2" compile --dir "$SRC_DIR/res" -o "$BUILD_DIR/res.zip"
 "$AAPT2" link \
   -I "$FW_RES" \
-  -I "$DONOR_MISOUND" \
   --manifest "$SRC_DIR/AndroidManifest.xml" \
   --min-sdk-version 33 \
   --target-sdk-version 35 \

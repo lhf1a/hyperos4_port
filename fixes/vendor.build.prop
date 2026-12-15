@@ -62,3 +62,16 @@ ro.vendor.meizu.product.model=M2392
 # vibrator bridge HAL in a vendor-only incremental flash.
 sys.haptic.intensityforkeyboard=true
 
+# Pure-SW ARM64 Dolby Atmos DAP + DMS@2.0 + MiSound NO_PROCESS stub
+# DAX3_3.12.0.8_r1 matches AudioFlinger EffectDapController::getVersion() prefix table.
+ro.vendor.dolby.dax.version=DAX3_3.12.0.8_r1
+ro.vendor.audio.dolby.dax.version=DAX3_3.12.0.8_r1
+ro.vendor.audio.dolby.dax.support=true
+ro.vendor.audio.dolby.dax.game.enable=true
+ro.vendor.audio.dolby.surround.enable=true
+ro.vendor.audio.soundfx.type=mi
+ro.vendor.audio.sfx.scenario=true
+ro.vendor.audio.soundfx.usb=true
+vendor.audio.dolby.control.support=true
+
+

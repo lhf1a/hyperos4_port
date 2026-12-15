@@ -280,7 +280,7 @@
     <!--whether the device supports 24bit record -->
     <bool name="support_24bit_record">true</bool>
     <!--whether the device supports dolby-->
-    <bool name="support_dolby">false</bool>
+    <bool name="support_dolby">true</bool>
     <!--whether the device supports voip record -->
     <bool name="support_voip_record">true</bool>
     <!--whether the device supports conversation_tool_box voip record -->
