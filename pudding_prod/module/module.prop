@@ -1,0 +1,6 @@
+id=m2392_pudding_tis_pp1
+name=Meizu 20 INFINITY - CPU accounting (TIS + PP1)
+version=1.0
+versionCode=1
+author=m2392 local
+description=OS4.0.8.0.XPCCNXM m2392 only. Restore AOSP CPU time tracking and calibrated 57-step power profile. Disable and reboot to revert. Remove after updating to the fixed ROM.
