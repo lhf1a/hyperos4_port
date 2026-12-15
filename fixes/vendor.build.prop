@@ -22,6 +22,8 @@ ro.surface_flinger.enable_frame_rate_override=false
 sys.displayfeature_hidl=false
 sys.displayfeature.entry.enable=true
 persist.sys.miui_resolution=1368,3192,560
+# Keep the FOD reference coordinates native even when starting at 912x2128.
+persist.sys.miui_default_resolution=1368x3192
 
 # Optical FOD (Goodix GW9628 HIDL 2.1, no ultrasonic us.target)
 ro.hardware.fp.fod=true

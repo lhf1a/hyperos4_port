@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Patch HyperOS 4 /system_ext/framework/miui-services.jar for Meizu 20 INFINITY (m2392):
-  1) Compile MeizuFodSpotlight.java -> classes3.dex (0%-CPU POLLPRI pure-white FOD spotlight
+  1) Compile MeizuFodSpotlight.java and MeizuColor.java -> classes3.dex (0%-CPU POLLPRI pure-white FOD spotlight
      + screen-off PowerManager.wakeUp() running inside system_server).
   2) Patch FingerprintServiceStubImpl in classes.dex:
      - Call MeizuFodSpotlight.startOnce() in <init>().
@@ -373,11 +373,41 @@ def patch_refactor_animator_smali(smali_path: str) -> None:
         f.write(text)
 
 
+def patch_display_feature(smali_dir: str) -> None:
+    """Forward screen effects to the m2392 color adapter without replacing the HAL."""
+    service = "com/android/server/display/DisplayFeatureManagerService"
+    path = os.path.join(smali_dir, service + ".smali")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    # Xiaomi relies on the display HAL's saved profile for live expert selection.
+    # Our bridge is stateless: replay the same nine ExpertData values used at boot.
+    scheme = text.index(".method private handleScreenSchemeChange(Z)V")
+    stop = text.index(".end method", scheme)
+    guard = text.index(f"    iget-boolean v2, p0, L{service};->mBootCompleted:Z", scheme, stop)
+    replay = text.index(f"    invoke-direct {{p0}}, L{service};->setExpertScreenMode()V", guard, stop)
+    if "if-eqz p1, :cond_30" not in text[guard:replay]:
+        raise ValueError("Unexpected HyperOS expert-mode guard")
+    text = text[:guard] + text[replay:]
+    start = text.index(".method private setScreenEffectInternal(III)V\n    .registers 7\n")
+    end = text.index(".end method", start)
+    anchor = f"    invoke-direct {{p0}}, L{service};->getEffectedDisplayIndex()[I"
+    offset = text.index(anchor, start, end)
+    hook = (
+        f"    iget-object v0, p0, L{service};->mContext:Landroid/content/Context;\n"
+        f"    iget-object v1, p0, L{service};->mHandler:Landroid/os/Handler;\n"
+        "    invoke-static {v0, v1, p1, p2, p3}, Lcom/android/server/display/MeizuColor;"
+        "->effect(Landroid/content/Context;Landroid/os/Handler;III)V\n\n"
+    )
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text[:offset] + hook + text[offset:])
+
+
 def main() -> None:
     if len(sys.argv) != 3:
         raise SystemExit(f"Usage: {sys.argv[0]} <MeizuFodSpotlight.java> <system_ext_dir>")
 
     java_src = os.path.abspath(sys.argv[1])
+    color_src = os.path.join(os.path.dirname(java_src), "MeizuColor.java")
     sysext_dir = os.path.abspath(sys.argv[2])
     fw_dir = os.path.join(sysext_dir, "framework")
     jar_path = os.path.join(fw_dir, "miui-services.jar")
@@ -385,13 +415,13 @@ def main() -> None:
     assert os.path.isfile(jar_path), f"Missing {jar_path}"
 
     with tempfile.TemporaryDirectory(prefix="meizu_fod_ms_") as tmp:
-        # Step 1: Compile MeizuFodSpotlight.java -> classes3.dex
+        # Step 1: Compile MeizuFodSpotlight.java and MeizuColor.java -> classes3.dex
         cls_dir = os.path.join(tmp, "classes")
         dex_dir = os.path.join(tmp, "dex")
         os.makedirs(cls_dir)
         os.makedirs(dex_dir)
         subprocess.check_call([
-            "javac", "--release", "17", "-cp", ANDROID_JAR, "-d", cls_dir, java_src
+            "javac", "--release", "17", "-cp", ANDROID_JAR, "-d", cls_dir, java_src, color_src
         ])
         class_files = []
         for r, _, fs in os.walk(cls_dir):
@@ -424,6 +454,7 @@ def main() -> None:
             "com/android/server/biometrics/sensors/fingerprint/FingerprintServiceStubImpl.smali",
         )
         patch_stub_smali(stub_smali)
+        patch_display_feature(smali_dir)
 
         animator_smali = os.path.join(
             smali_dir,
@@ -487,7 +518,7 @@ def main() -> None:
             removed += 1
 
     print(
-        f"Patched {jar_path} (api={api}, +classes3.dex MeizuFodSpotlight, "
+        f"Patched {jar_path} (api={api}, +classes3.dex MeizuFodSpotlight/MeizuColor, "
         f"removed {removed} stale oat/fsv_meta files)."
     )
 

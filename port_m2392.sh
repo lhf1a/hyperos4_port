@@ -4,8 +4,9 @@ set -Eeuo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="$(cd "$HERE/../.." && pwd)"
 
-HAOTIAN_FS="$WS/work/haotian_os4/fs"
-HAOTIAN_IMG="$WS/work/haotian_os4/images"
+DONOR="${DONOR:-haotian}"
+_USER_DONOR_FS="${DONOR_FS:-${HAOTIAN_FS:-}}"
+_USER_DONOR_IMG="${DONOR_IMG:-${HAOTIAN_IMG:-}}"
 FLYME_FS="$WS/work/flyme12.5.1/fs"
 FLYME_IMG="$WS/work/flyme12.5.1/images"
 STOCK_EROFS="$HERE/stock_erofs"
@@ -19,11 +20,13 @@ INCLUDE_SU_MANAGER="${INCLUDE_SU_MANAGER:-0}"
 SU_MANAGER_APK="${SU_MANAGER_APK:-$WS/work/downloads/bakasu/BakaSU-arm64-v8a-release.apk}"
 SU_MANAGER_PKG="${SU_MANAGER_PKG:-com.resukisu.resukisu}"
 SU_MANAGER_NAME="${SU_MANAGER_NAME:-${SU_MANAGER_PKG}-1}"
-INCLUDE_KSU_MODULES="${INCLUDE_KSU_MODULES:-$INCLUDE_SU_MANAGER}"
+# Pre-bundled KSU modules are opt-in (default 0 for clean standard production builds).
+INCLUDE_KSU_MODULES="${INCLUDE_KSU_MODULES:-0}"
 KSU_MODULE_DIR="${KSU_MODULE_DIR:-$WS/work/pixelos17_port/inputs/ksu}"
 KEYBOX_XML="${KEYBOX_XML:-$WS/work/keybox/keybox.nocmt.xml}"
 INCLUDE_AMBIENT_STREAMING="${INCLUDE_AMBIENT_STREAMING:-1}"
 AMBIENT_STREAMING_DIR="${AMBIENT_STREAMING_DIR:-$WS/work/pixelos17_port/inputs/ambient_streaming}"
+ENABLE_BUILTIN_PIF="${ENABLE_BUILTIN_PIF:-1}"
 ENABLE_EARLY_ADB="${ENABLE_EARLY_ADB:-0}"
 ENABLE_MILLET="${ENABLE_MILLET:-1}"
 
@@ -62,8 +65,21 @@ while [ "$#" -gt 0 ]; do
       INCLUDE_AMBIENT_STREAMING=0
       shift
       ;;
+    --with-pif)
+      ENABLE_BUILTIN_PIF=1
+      shift
+      ;;
+    --no-pif)
+      ENABLE_BUILTIN_PIF=0
+      shift
+      ;;
+    --donor)
+      [ "$#" -ge 2 ] || { echo "ERROR: --donor requires an argument (e.g. haotian | pudding)" >&2; exit 2; }
+      DONOR="$2"
+      shift 2
+      ;;
     -h|--help)
-      echo "Usage: $(basename "$0") [--profile prod|dev] [--millet|--no-millet] [--with-ksu-modules|--no-ksu-modules] [--with-ambient-streaming|--no-ambient-streaming]"
+      echo "Usage: $(basename "$0") [--donor haotian|pudding] [--profile prod|dev] [--millet|--no-millet] [--with-ksu-modules|--no-ksu-modules] [--with-ambient-streaming|--no-ambient-streaming] [--with-pif|--no-pif]"
       exit 0
       ;;
     *)
@@ -89,9 +105,18 @@ while IFS='=' read -r _k _v; do
     super_size|super_group_name|super_group_size) printf -v "$_k" '%s' "$_v" ;;
   esac
 done < "$DEV_DIR/device.conf"
+DONOR_FS="${_USER_DONOR_FS:-$WS/work/${DONOR}_os4/fs}"
+DONOR_IMG="${_USER_DONOR_IMG:-$WS/work/${DONOR}_os4/images}"
+[ -d "$DONOR_FS/system" ] || { echo "ERROR: missing donor fs at $DONOR_FS" >&2; exit 1; }
+[ -f "$DONOR_IMG/init_boot.img" ] || { echo "ERROR: missing donor init_boot.img at $DONOR_IMG/init_boot.img" >&2; exit 1; }
+
 TS="${PORT_TIMESTAMP:-$(date +%s)}"
 OS_VERSION="17.0.0"
-OS_PATCH_LEVEL="2026-10"
+if [ -z "${OS_PATCH_LEVEL:-}" ]; then
+  _donor_patch="$(grep -m1 '^ro\.build\.version\.security_patch=' "$DONOR_FS/product/etc/build.prop" "$DONOR_FS/system/system/build.prop" 2>/dev/null | head -n1 | cut -d= -f2 | cut -d- -f1,2 || true)"
+  OS_PATCH_LEVEL="${_donor_patch:-2026-10}"
+fi
+echo "Donor: $DONOR ($DONOR_FS), OS_PATCH_LEVEL=$OS_PATCH_LEVEL"
 
 echo "=== [1/8] Staging fresh working tree under work_build ==="
 if [ -d "$WORK_BUILD" ]; then
@@ -102,10 +127,10 @@ rm -rf "$OUT"
 mkdir -p "$WORK_BUILD/config" "$OUT_PARTS"
 
 for part in system system_ext product; do
-  echo "  copying haotian $part ..."
-  cp -a "$HAOTIAN_FS/$part" "$WORK_BUILD/$part"
-  cp -f "$HAOTIAN_FS/config/${part}_fs_config" "$WORK_BUILD/config/"
-  cp -f "$HAOTIAN_FS/config/${part}_file_contexts" "$WORK_BUILD/config/"
+  echo "  copying $DONOR $part ..."
+  cp -a "$DONOR_FS/$part" "$WORK_BUILD/$part"
+  cp -f "$DONOR_FS/config/${part}_fs_config" "$WORK_BUILD/config/"
+  cp -f "$DONOR_FS/config/${part}_file_contexts" "$WORK_BUILD/config/"
 done
 chmod -R u+w "$WORK_BUILD/system" || true
 
@@ -128,8 +153,8 @@ VENDOR_BP="$VENDOR/build.prop"
 ODM_BP="$ODM/etc/build.prop"
 
 echo "=== [2/8] Folding mi_ext and mi_product ==="
-if [ -d "$HAOTIAN_FS/mi_ext/product" ]; then
-  cp -a "$HAOTIAN_FS/mi_ext/product/." "$PRODUCT/"
+if [ -d "$DONOR_FS/mi_ext/product" ]; then
+  cp -a "$DONOR_FS/mi_ext/product/." "$PRODUCT/"
 fi
 if [ -d "$PRODUCT/ai/taiyi" ]; then
   # AIService (Taiyi) hardcodes /mi_ext/product/ai/taiyi when scanning prebuilt
@@ -137,28 +162,38 @@ if [ -d "$PRODUCT/ai/taiyi" ]; then
   # of /product) to avoid duplicate APK/overlay scans.
   mkdir -p "$WORK_BUILD/system/mi_ext/product/ai"
   ln -sfn /product/ai/taiyi "$WORK_BUILD/system/mi_ext/product/ai/taiyi"
-  # haotian's QNN plugin ships SM8750 Hexagon V79 libs, whereas m2392 (SM8550)
-  # has Hexagon V73 CDSP. Swap in the matching QNN HTP V73 libs from
-  # system_ext/lib64/litert while leaving the signed plugin APK and taiyi_hash.json untouched.
-  QNN_TAIYI="$PRODUCT/ai/taiyi/plugin/qcom_qnn_v2_36_0_v79/3/plugin-qcom_qnn-qcom_qnn_v2_36_0_v79-4.taiyi"
+  # Newer donors (haotian SM8750 -> Hexagon V79, pudding SM8850 -> Hexagon V81)
+  # ship non-V73 QNN plugins, whereas m2392 (SM8550) has Hexagon V73 CDSP.
+  # Swap in matching QNN HTP V73 libs from system_ext/lib64/litert while leaving
+  # the signed plugin APK and taiyi_hash.json untouched.
   LITERT_DIR="$SYSEXT/lib64/litert"
-  if [ -f "$QNN_TAIYI" ] && [ -f "$LITERT_DIR/libQnnHtpV73Skel.so" ]; then
+  for QNN_TAIYI in "$PRODUCT"/ai/taiyi/plugin/qcom_qnn_*/*/*.taiyi; do
+    [ -f "$QNN_TAIYI" ] || continue
+    [ -f "$LITERT_DIR/libQnnHtpV73Skel.so" ] || continue
     python3 - "$QNN_TAIYI" "$LITERT_DIR" <<'PYEOF'
 import os, sys, zipfile
 taiyi_path, litert_dir = sys.argv[1], sys.argv[2]
-replace_map = {
+base_map = {
     "lib/arm64-v8a/libQnnHtp.so": os.path.join(litert_dir, "libQnnHtp.so"),
     "lib/arm64-v8a/libQnnSystem.so": os.path.join(litert_dir, "libQnnSystem.so"),
-    "lib/arm64-v8a/libQnnHtpV79Stub.so": os.path.join(litert_dir, "libQnnHtpV79Stub.so"),
     "lib/arm64-v8a/libQnnHtpV73Stub.so": os.path.join(litert_dir, "libQnnHtpV73Stub.so"),
     "lib/arm64-v8a/libQnnHtpV73Skel.so": os.path.join(litert_dir, "libQnnHtpV73Skel.so"),
 }
-drop_entries = {"lib/arm64-v8a/libQnnHtpV79Skel.so"}
-for dst, src in replace_map.items():
+drop_entries = {"lib/arm64-v8a/libQnnHtpV79Skel.so", "lib/arm64-v8a/libQnnHtpV81Skel.so"}
+optional_stubs = {
+    "lib/arm64-v8a/libQnnHtpV79Stub.so": os.path.join(litert_dir, "libQnnHtpV79Stub.so"),
+    "lib/arm64-v8a/libQnnHtpV81Stub.so": os.path.join(litert_dir, "libQnnHtpV81Stub.so"),
+}
+for dst, src in base_map.items():
     assert os.path.isfile(src), f"Missing SM8550 QNN lib: {src}"
 tmp_path = taiyi_path + ".tmp"
 written = set()
 with zipfile.ZipFile(taiyi_path, "r") as zin, zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+    names = {item.filename for item in zin.infolist()}
+    replace_map = dict(base_map)
+    for dst, src in optional_stubs.items():
+        if dst in names and os.path.isfile(src):
+            replace_map[dst] = src
     for item in zin.infolist():
         if item.filename in drop_entries:
             continue
@@ -174,13 +209,13 @@ with zipfile.ZipFile(taiyi_path, "r") as zin, zipfile.ZipFile(tmp_path, "w", com
 os.replace(tmp_path, taiyi_path)
 print(f"Patched {os.path.basename(taiyi_path)} with SM8550 Hexagon V73 QNN libs.")
 PYEOF
-  fi
+  done
 fi
-if [ -d "$HAOTIAN_FS/mi_ext/system" ]; then
-  cp -a "$HAOTIAN_FS/mi_ext/system/." "$SYS/"
+if [ -d "$DONOR_FS/mi_ext/system" ]; then
+  cp -a "$DONOR_FS/mi_ext/system/." "$SYS/"
 fi
-if [ -f "$HAOTIAN_FS/mi_ext/etc/build.prop" ]; then
-  python3 - "$HAOTIAN_FS/mi_ext/etc/build.prop" "$PROD_BP" "$SYS_BP" <<'PYEOF'
+if [ -f "$DONOR_FS/mi_ext/etc/build.prop" ]; then
+  python3 - "$DONOR_FS/mi_ext/etc/build.prop" "$PROD_BP" "$SYS_BP" <<'PYEOF'
 import sys
 src, prod_bp, sys_bp = sys.argv[1:]
 lines = []
@@ -188,7 +223,7 @@ with open(src, "r", encoding="utf-8") as f:
     for line in f:
         if line.startswith(("ro.vendor.build.ab_ota_partitions=", "ro.vendor.nfc.reader_only=")):
             continue
-        if line.strip() == "ro.product.mod_device=haotian":
+        if line.startswith("ro.product.mod_device="):
             line = "ro.product.mod_device=meizu20Inf\n"
         lines.append(line)
 block = "\n# Folded from mi_ext/etc/build.prop\n" + "".join(lines)
@@ -197,10 +232,10 @@ for dst in (prod_bp, sys_bp):
         f.write(block)
 PYEOF
 fi
-if [ -f "$HAOTIAN_FS/mi_product/etc/build.prop" ]; then
+if [ -f "$DONOR_FS/mi_product/etc/build.prop" ]; then
   {
     printf "\n# Folded from mi_product/etc/build.prop\n"
-    cat "$HAOTIAN_FS/mi_product/etc/build.prop"
+    cat "$DONOR_FS/mi_product/etc/build.prop"
   } >> "$PROD_BP"
 fi
 if [ -d "$PRODUCT/pangu/system" ]; then
@@ -307,7 +342,8 @@ rm -rf \
   "$PRODUCT/app/SoterService" \
   "$PRODUCT/etc/permissions/cn.google.services.xml" \
   "$PRODUCT/etc/device_features/haotian.xml" \
-  "$PRODUCT/etc/displayconfig/display_id_4630946654109872275.xml" \
+  "$PRODUCT/etc/device_features/${DONOR}.xml" \
+  "$PRODUCT/etc/displayconfig/display_id_"*.xml \
   "$SYSEXT/etc/permissions/com.nxp.nfc.xml" \
   "$SYSEXT/framework/com.nxp.nfc.jar" \
   "$SYSEXT/framework/com.nxp.nfc.jar.fsv_meta" \
@@ -362,7 +398,7 @@ if [ ! -f "$DEV_DIR/display_overlay/Meizu20InfDisplayFrameworkOverlay.apk" ] || 
                 "$DEV_DIR/display_overlay/Meizu20InfDisplaySystemUIOverlay" \
                 "$DEV_DIR/display_overlay/Meizu20InfDisplayPluginOverlay" \
                 -type f -newer "$DEV_DIR/display_overlay/Meizu20InfDisplayMiuiOverlay.apk" 2>/dev/null)" ]; then
-  bash "$DEV_DIR/display_overlay/build.sh"
+  DONOR_FS="$DONOR_FS" bash "$DEV_DIR/display_overlay/build.sh"
 fi
 for ovl in Meizu20InfDisplayFrameworkOverlay.apk Meizu20InfDisplaySystemUIOverlay.apk Meizu20InfDisplayPluginOverlay.apk; do
   cp -f "$DEV_DIR/display_overlay/$ovl" "$PRODUCT/overlay/$ovl"
@@ -376,7 +412,7 @@ done
 if [ ! -f "$DEV_DIR/misound_overlay/Meizu20InfMiSoundOverlay.apk" ] || \
    [ -n "$(find "$DEV_DIR/misound_overlay/Meizu20InfMiSoundOverlay" \
                 -type f -newer "$DEV_DIR/misound_overlay/Meizu20InfMiSoundOverlay.apk" 2>/dev/null)" ]; then
-  bash "$DEV_DIR/misound_overlay/build.sh"
+  DONOR_FS="$DONOR_FS" bash "$DEV_DIR/misound_overlay/build.sh"
 fi
 cp -f "$DEV_DIR/misound_overlay/Meizu20InfMiSoundOverlay.apk" "$PRODUCT/overlay/Meizu20InfMiSoundOverlay.apk"
 chmod 0644 "$PRODUCT/overlay/Meizu20InfMiSoundOverlay.apk"
@@ -889,6 +925,23 @@ PYEOF
 # MiShare SEND_TASK can carry a Parcelable[] after Binder unmarshalling.
 # Retain creator-token traversal; check each nested Intent rather than casting the array.
 python3 "$HERE/lib/patch_intent_array.py" "$SYS/framework/framework.jar"
+if [ "$ENABLE_BUILTIN_PIF" = "1" ]; then
+  echo "  integrating built-in ROM PIF fix (MeizuPifHooks + /product/etc/pif.json) ..."
+  python3 "$DEV_DIR/pif_hooks/patch_framework_pif.py" --no-sync-boot-artifacts "$SYS/framework/framework.jar"
+  mkdir -p "$PRODUCT/etc"
+  cp -f "$FIXES/omk_pif_fingerprint.json" "$PRODUCT/etc/pif.json"
+  chmod 0644 "$PRODUCT/etc/pif.json"
+fi
+# Modifying framework.jar invalidates the monolithic 29-component prebuilt primary
+# boot image (boot.{art,oat,vdex} + boot-*.{art,oat,vdex}), the mainline extension
+# (boot-framework-adservices.* bound via bootclasspath-checksums), and the stock
+# framework.jar CRCs/indices inside /system/etc/boot-image.{prof,bprof}. Strip all
+# stale boot* files and remap boot-image.{prof,bprof} so Android 17 odrefresh
+# cleanly recompiles the full boot image on /data.
+python3 "$DEV_DIR/pif_hooks/patch_framework_pif.py" --sync-boot-artifacts \
+  "$DONOR_FS/system/system/framework/framework.jar" \
+  "$SYS/framework/framework.jar" \
+  "$SYS"
 rm -f "$SYS/framework/framework.jar.fsv_meta"
 
 # Patch services.jar (+ build meizu-brand-compat.jar), SecureElement.apk, and NQNfcNci.apk
@@ -998,7 +1051,7 @@ python3 "$HERE/lib/patch_thermal_vbat.py" "$VENDOR/bin/hw/android.hardware.therm
 # (exposes BOTH IVibrator/vibratorfeature + IVibratorExt AND IVibrator/default)
 if [ ! -x "$DEV_DIR/vibrator_bridge/vendor.qti.hardware.vibrator.service" ] || \
    [ "$DEV_DIR/vibrator_bridge/vendor_mengine_xiaomi_vibrator.cpp" -nt "$DEV_DIR/vibrator_bridge/vendor.qti.hardware.vibrator.service" ]; then
-  bash "$DEV_DIR/vibrator_bridge/build.sh"
+  DONOR_FS="$DONOR_FS" bash "$DEV_DIR/vibrator_bridge/build.sh"
 fi
 cp -f "$DEV_DIR/vibrator_bridge/vendor.qti.hardware.vibrator.service" \
       "$VENDOR/bin/hw/vendor.qti.hardware.vibrator.service"
@@ -1079,7 +1132,7 @@ grep -Eq '^[[:space:]]*setprop[[:space:]]+persist\.vendor\.goodix\.dump_data[[:s
 # Install Meizu 20 Inf (GW9628 + NT37290_BOE Global HBM) <-> HyperOS 4 Optical FOD Bridge HAL
 if [ ! -x "$DEV_DIR/fod_bridge/vendor.meizu.fod_bridge" ] || \
    [ "$DEV_DIR/fod_bridge/vendor_meizu_fod_bridge.cpp" -nt "$DEV_DIR/fod_bridge/vendor.meizu.fod_bridge" ]; then
-  bash "$DEV_DIR/fod_bridge/build.sh"
+  DONOR_FS="$DONOR_FS" bash "$DEV_DIR/fod_bridge/build.sh"
 fi
 cp -f "$DEV_DIR/fod_bridge/vendor.meizu.fod_bridge" \
       "$VENDOR/bin/hw/vendor.meizu.fod_bridge"
@@ -1151,7 +1204,7 @@ fi
 # and xiaomi.sensor.putup (0x1fa2656 wake) for AOD proximity/dark screen-off & pocket anti-mistouch.
 if [ ! -f "$DEV_DIR/sensor_bridge/sensors.m2392_xiaomi.so" ] || \
    [ "$DEV_DIR/sensor_bridge/sensors_m2392_xiaomi.cpp" -nt "$DEV_DIR/sensor_bridge/sensors.m2392_xiaomi.so" ]; then
-  bash "$DEV_DIR/sensor_bridge/build.sh"
+  DONOR_FS="$DONOR_FS" bash "$DEV_DIR/sensor_bridge/build.sh"
 fi
 cp -f "$DEV_DIR/sensor_bridge/sensors.m2392_xiaomi.so" \
       "$VENDOR/lib64/hw/sensors.m2392_xiaomi.so"
@@ -1165,7 +1218,7 @@ chmod 0644 "$VENDOR/etc/sensors/hals.conf"
 # Install Meizu 20 Inf (qcom_battmgr) <-> HyperOS 4 IMiCharge V2 AIDL Bridge HAL
 if [ ! -x "$DEV_DIR/micharge_bridge/vendor.xiaomi.hardware.micharge-service" ] || \
    [ "$DEV_DIR/micharge_bridge/vendor_meizu_micharge_bridge.cpp" -nt "$DEV_DIR/micharge_bridge/vendor.xiaomi.hardware.micharge-service" ]; then
-  bash "$DEV_DIR/micharge_bridge/build.sh"
+  DONOR_FS="$DONOR_FS" bash "$DEV_DIR/micharge_bridge/build.sh"
 fi
 cp -f "$DEV_DIR/micharge_bridge/vendor.xiaomi.hardware.micharge-service" \
       "$VENDOR/bin/hw/vendor.xiaomi.hardware.micharge-service"
@@ -1196,7 +1249,7 @@ fi
 # Install Meizu 20 Inf (SenseTime stapp64 + Front Camera "1") AIDL IFace V3 HAL Bridge
 if [ ! -x "$DEV_DIR/face_bridge/vendor.meizu.face_bridge" ] || \
    [ "$DEV_DIR/face_bridge/vendor_meizu_face_bridge.cpp" -nt "$DEV_DIR/face_bridge/vendor.meizu.face_bridge" ]; then
-  bash "$DEV_DIR/face_bridge/build.sh"
+  DONOR_FS="$DONOR_FS" bash "$DEV_DIR/face_bridge/build.sh"
 fi
 cp -f "$DEV_DIR/face_bridge/vendor.meizu.face_bridge" \
       "$VENDOR/bin/hw/vendor.meizu.face_bridge"
@@ -1817,7 +1870,7 @@ for (cid, ctype, fps), res_n in sorted(by_fps_group.items()):
 print(f"Patched & verified {perfboosts_xml}: {patched_configs} Config blocks updated for 30/60/120 Hz mapping.")
 PYEOF
 
-# Comment out SM8750-specific tango / cust_erofs / ST-NFC / SmartCache / MGLRU / QSPM / empty Flyme use_vulkan props
+# Comment out SM8750/SM8850-specific tango / cust_erofs / ST-NFC / SmartCache / MGLRU / core-affinity / QSPM / empty Flyme use_vulkan props
 sed -i -E 's/^(tango\.(enabled|debug|pretrans[^=]*)=)/# \1/' "$SYS_BP"
 sed -i -E 's/^(media\.settings\.xml=)/# \1/' "$SYS_BP"
 sed -i -E 's/^(ro\.nfc\.st\.oldFW=)/# \1/' "$SYS_BP" "$PROD_BP"
@@ -1826,6 +1879,10 @@ sed -i -E 's/^(persist\.sys\.powmillet\.enable=)/# \1/' "$PROD_BP"
 sed -i -E 's/^(ro\.miui\.(cust_erofs|preinstall_to_data|product_to_cust|cust_img_path)=)/# \1/' "$PROD_BP"
 sed -i -E 's/^(persist\.sys\.stability\.SmartCacheEnable=)/# \1/' "$PROD_BP"
 sed -i -E 's/^(persist\.device_config\.mglru_native\.lru_gen_config=)/# \1/' "$PROD_BP"
+sed -i -E 's/^(persist\.sf\.force_setaffinity\.bigcore=)/# \1/' "$PROD_BP"
+sed -i -E 's/^(ro\.miui\.affinity\.(sfui|sfre)=)/# \1/' "$PROD_BP"
+sed -i -E 's/^(persist\.sys\.dexpreload\.(big_prime_cores|other_cores)=)/# \1/' "$PROD_BP"
+sed -i -E 's/^(ro\.display\.enable_pwm_switch=)/# \1/' "$PROD_BP"
 sed -i -E 's/^(ro\.vendor\.qspm\.enable=)/# \1/' "$VENDOR_BP"
 sed -i -E 's/^(ro\.hwui\.use_vulkan=)/# \1/' "$VENDOR_BP"
 # Align stock Flyme vendor security patch (2022-11-05) with system/init_boot OS_PATCH_LEVEL
@@ -1866,10 +1923,127 @@ ro.secure=0
 ro.debuggable=1
 ADBEOF
 else
-  echo "  prod profile (ENABLE_EARLY_ADB=0): skipping early-ADB / adb-root vendor props ..."
-  if grep -nE '^(ro\.debuggable=1|ro\.adb\.secure=0|ro\.secure=0|persist\.service\.adb\.enable=1|persist\.service\.debuggable=1|ro\.force\.debuggable=1)$' \
+  echo "  prod profile (ENABLE_EARLY_ADB=0): enforcing ADB-off default, silent logcat, log/ramdump suppression, and serial console off ..."
+  # Comment out donor debug/ramdump/logcat/USB-ADB/console properties before writing clean prod defaults
+  for _bp in "$SYS_BP" "$SYSEXT_BP" "$PROD_BP" "$VENDOR_BP" "$ODM_BP"; do
+    sed -i -E 's/^(persist\.vendor\.ssr\.enable_ramdumps=)/# \1/' "$_bp"
+    sed -i -E 's/^(persist\.sys\.qseelogd=)/# \1/' "$_bp"
+    sed -i -E 's/^(persist\.sys\.offlinelog\.[^=]*=)/# \1/' "$_bp"
+    sed -i -E 's/^(persist\.traced\.enable=)/# \1/' "$_bp"
+    sed -i -E 's/^(persist\.logd\.logpersistd[^=]*=)/# \1/' "$_bp"
+    sed -i -E 's/^((ro|persist)\.logd\.size[^=]*=)/# \1/' "$_bp"
+    sed -i -E 's/^((persist\.)?log\.tag(\.[^=]*)?=)/# \1/' "$_bp"
+    sed -i -E 's/^(persist\.(sys|vendor)\.usb\.config=)/# \1/' "$_bp"
+    sed -i -E 's/^(persist\.service\.(adb\.enable|debuggable)=)/# \1/' "$_bp"
+    sed -i -E 's/^(ro\.boot\.serialconsole=)/# \1/' "$_bp"
+    sed -i -E 's/^(persist\.serial\.enable=)/# \1/' "$_bp"
+    sed -i -E 's/^(persist\.vendor\.console\.silent\.config=)/# \1/' "$_bp"
+  done
+  cat >> "$PROD_BP" <<'PRODEOF'
+
+# Standard production defaults (ENABLE_EARLY_ADB=0):
+# 1) No early ADB; ADB disabled by default
+ro.adb.secure=1
+ro.secure=1
+ro.debuggable=0
+persist.service.adb.enable=0
+persist.service.debuggable=0
+persist.sys.usb.config=none
+persist.vendor.usb.config=none
+
+# 2) Silent logcat default level & minimal ring buffers
+log.tag=S
+persist.log.tag=S
+ro.logd.size=64K
+ro.logd.size.stats=64K
+persist.logd.size=64K
+
+# 3) Disable log dumping & subsystem ramdumps
+ro.boot.ramdump=disable
+persist.vendor.ssr.enable_ramdumps=0
+persist.sys.qseelogd=false
+persist.sys.offlinelog.bootlog=false
+persist.sys.offlinelog.logcat=false
+persist.sys.offlinelog.logcatkernel=false
+persist.sys.offlinelog.poweroff_charger_log=false
+persist.logd.logpersistd=off
+persist.logd.logpersistd.enable=false
+persist.traced.enable=0
+
+# 4) Disable serial console (prevents init console shell & "Serial console enabled" notification)
+ro.boot.serialconsole=0
+persist.serial.enable=0
+PRODEOF
+  cat >> "$VENDOR_BP" <<'VPRODEOF'
+
+# Production serial console silence (ENABLE_EARLY_ADB=0):
+# Read by /vendor/bin/init.kernel.post_boot-kalama.sh -> echo 0 > /proc/sys/kernel/printk
+persist.vendor.console.silent.config=1
+VPRODEOF
+  # Disable background WLAN & Meizu kernel log dumpers in production
+  if [ -f "$VENDOR/etc/init/hw/init.target.rc" ]; then
+    sed -i -E 's/^([[:space:]]*)(start[[:space:]]+vendor\.cnss_diag)/\1# \2/' "$VENDOR/etc/init/hw/init.target.rc"
+  fi
+  if [ -f "$VENDOR/etc/init/vendor.meizu.mkelog_parser.rc" ]; then
+    sed -i -E 's/^([[:space:]]*)(start[[:space:]]+mkelog_parser)/\1# \2/' "$VENDOR/etc/init/vendor.meizu.mkelog_parser.rc"
+  fi
+  # Disable serial console auto-start & silence early kernel console printk in production
+  python3 - \
+    "$SYS/etc/init/hw/init.rc" \
+    "$VENDOR/etc/init/hw/init.qti.kernel.rc" \
+    "$VENDOR/etc/init/hw/init.xingji.overlay.rc" <<'PYEOF'
+import os, re, sys
+
+init_rc, qti_kernel_rc, xingji_overlay_rc = sys.argv[1:]
+
+with open(init_rc, "r", encoding="utf-8") as f:
+    txt = f.read()
+console_pat = re.compile(
+    r"(on init && property:ro\.debuggable=1\n"
+    r"[ \t]+start console\n)"
+)
+txt_new, n = console_pat.subn(
+    lambda m: "".join(f"# disabled in prod (serial console off): {l}" for l in m.group(1).splitlines(True)),
+    txt,
+)
+assert n == 1, f"Expected 1 'start console' trigger in {init_rc}, found {n}"
+assert not re.search(r"^[ \t]*start[ \t]+console\b", txt_new, re.M), \
+    f"Active 'start console' still present in {init_rc}"
+with open(init_rc, "w", encoding="utf-8") as f:
+    f.write(txt_new)
+print(f"Patched {init_rc}: disabled serial console auto-start (prod).")
+
+if os.path.exists(qti_kernel_rc):
+    with open(qti_kernel_rc, "r", encoding="utf-8") as f:
+        txt = f.read()
+    txt_new, n = re.subn(
+        r'^([ \t]*write[ \t]+/proc/sys/kernel/printk[ \t]+)"[^"]+"',
+        r'\1"0 4 1 4"',
+        txt,
+        flags=re.M,
+    )
+    assert n == 1, f"Expected 1 printk line in {qti_kernel_rc}, found {n}"
+    with open(qti_kernel_rc, "w", encoding="utf-8") as f:
+        f.write(txt_new)
+    print(f"Patched {qti_kernel_rc}: silenced early kernel console printk (0 4 1 4).")
+
+if os.path.exists(xingji_overlay_rc):
+    with open(xingji_overlay_rc, "r", encoding="utf-8") as f:
+        txt = f.read()
+    txt_new, n = re.subn(
+        r'^([ \t]*write[ \t]+/sys/module/printk/parameters/console_no_auto_verbose[ \t]+)0\b',
+        r'\g<1>1',
+        txt,
+        flags=re.M,
+    )
+    assert n == 1, f"Expected 1 console_no_auto_verbose line in {xingji_overlay_rc}, found {n}"
+    with open(xingji_overlay_rc, "w", encoding="utf-8") as f:
+        f.write(txt_new)
+    print(f"Patched {xingji_overlay_rc}: kept console_no_auto_verbose=1 (prod).")
+PYEOF
+  if grep -nE '^(ro\.debuggable=1|ro\.adb\.secure=0|ro\.secure=0|persist\.service\.adb\.enable=1|persist\.service\.debuggable=1|ro\.force\.debuggable=1|persist\.(sys|vendor)\.usb\.config=.*adb|persist\.vendor\.ssr\.enable_ramdumps=1|persist\.sys\.qseelogd=true|persist\.sys\.offlinelog\.[^=]*=true|ro\.boot\.serialconsole=1|persist\.serial\.enable=1|persist\.vendor\.console\.silent\.config=0)$' \
       "$SYS_BP" "$SYSEXT_BP" "$PROD_BP" "$VENDOR_BP" "$ODM_BP"; then
-    echo "ERROR: unexpected early-ADB/debuggable prop found in prod build!" >&2
+    echo "ERROR: unexpected dev/early-ADB/log-dump/serial-console prop found in prod build!" >&2
     exit 1
   fi
 fi
@@ -1938,6 +2112,9 @@ if [ "$INCLUDE_AMBIENT_STREAMING" = "1" ]; then
   python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/permissions/privapp-permissions-ambient-streaming.xml" system_file 0644
   python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/sysconfig/google_cross_device.xml" system_file 0644
   python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/default-permissions/default-permissions-ambient-streaming.xml" system_file 0644
+fi
+if [ "$ENABLE_BUILTIN_PIF" = "1" ]; then
+  python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/pif.json" system_file 0644
 fi
 if [ "$INCLUDE_KSU_MODULES" = "1" ]; then
   python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/hw/vulkan.df_proxy.so" same_process_hal_file 0644
@@ -2010,7 +2187,7 @@ echo "Total dynamic partitions: $TOTAL_SZ / $super_group_size bytes"
 
 echo "=== [7/8] Packing init_boot.img and disabled vbmeta images ==="
 mkdir -p "$WORK_BUILD/init_boot_unpack"
-python3 "$UNPACK_BOOTIMG" --boot_img "$HAOTIAN_IMG/init_boot.img" --out "$WORK_BUILD/init_boot_unpack"
+python3 "$UNPACK_BOOTIMG" --boot_img "$DONOR_IMG/init_boot.img" --out "$WORK_BUILD/init_boot_unpack"
 INIT_RAMDISK="$WORK_BUILD/init_boot_unpack/ramdisk"
 if [ "$ENABLE_EARLY_ADB" = "1" ] && [ -f "$FIXES/adb_debug.prop" ]; then
   echo "  injecting /force_debuggable and /adb_debug.prop into init_boot ramdisk (ENABLE_EARLY_ADB=1) ..."

@@ -9,9 +9,10 @@ CXX="$NDK_BIN/aarch64-linux-android33-clang++"
 STRIP="$NDK_BIN/llvm-strip"
 READELF="$NDK_BIN/llvm-readelf"
 
+DONOR_FS="${DONOR_FS:-$WS/work/haotian_os4/fs}"
 WAKELOCK_SO="$WS/work/flyme12.5.1/fs/vendor/lib64/android.hardware.sensors@2.0-ScopedWakelock.so"
-HIDLBASE_SO="$WS/work/haotian_os4/fs/system/system/lib64/libhidlbase.so"
-UTILS_SO="$WS/work/haotian_os4/fs/system/system/lib64/libutils.so"
+HIDLBASE_SO="$DONOR_FS/system/system/lib64/libhidlbase.so"
+UTILS_SO="$DONOR_FS/system/system/lib64/libutils.so"
 OUT="$HERE/sensors.m2392_xiaomi.so"
 
 # Compile WITHOUT -fsanitize=cfi (matching stock sensors.dynamic_sensor_hal.so)

@@ -8,6 +8,11 @@ Calibration: Stock Flyme 12.5.1 config_screenBrightnessBacklight/Nits (DBV 15..3
     <name>MEIZU 20 INFINITY built-in OLED</name>
     <densityMapping>
         <density>
+            <height>2128</height>
+            <width>912</width>
+            <density>373</density>
+        </density>
+        <density>
             <height>3192</height>
             <width>1368</width>
             <density>560</density>

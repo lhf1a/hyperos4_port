@@ -12,7 +12,8 @@ READELF="$NDK_BIN/llvm-readelf"
 # Link directly against target Android 17 LL-NDK libbinder_ndk.so so all
 # platform symbols (AServiceManager_addService, ABinderProcess_*, AIBinder_setExtension,
 # AIBinder_markVintfStability) resolve cleanly with standard SONAME libbinder_ndk.so.
-BINDER_NDK_SO="$WS/work/haotian_os4/fs/system/system/lib64/libbinder_ndk.so"
+DONOR_FS="${DONOR_FS:-$WS/work/haotian_os4/fs}"
+BINDER_NDK_SO="$DONOR_FS/system/system/lib64/libbinder_ndk.so"
 OUT="$HERE/vendor.qti.hardware.vibrator.service"
 
 "$CXX" -std=c++17 -O2 -Wall -Wextra -fno-exceptions -fno-rtti -nostdlib++ -fPIE -pie \

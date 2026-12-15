@@ -71,8 +71,10 @@
     <!--release time for the device, should be an unix timestamp-->
     <string name="release_time">1473868800000</string>
 
+    <!-- WMS and Settings read [native, low] widths, not a list of DPI values. -->
     <integer-array name="screen_resolution_supported">
         <item>1368</item>
+        <item>912</item>
     </integer-array>
     <!-- Sunlight mode threshold, 4096 level backlight is 1000, 2047 is 500-->
     <integer name="threashold_sunlight_brightness">1000</integer>
@@ -80,7 +82,7 @@
     <bool name="support_edgesuppression_with_sensor">false</bool>
     <!-- whether support notify dark mode to displayfeature -->
     <bool name="support_dark_mode_notify">true</bool>
-    <bool name="support_high_resolution">false</bool>
+    <bool name="support_high_resolution">true</bool>
     <!-- These camera grouped by role id can be access even if app is in camera_hide_logical_package_list -->
     <string-array name="camera_exposable_role_id">
         <!-- REAR -->
@@ -349,7 +351,6 @@
 
     <!-- EdgeSettings Adjust settings -->
 
-    <bool name="support_high_resolution">false</bool>
     <integer-array name="edge_suppresson_condition">
         <!-- The max Allow to Adjust -->
         <item>60</item>
@@ -534,7 +535,7 @@
     <bool name="camera_adjust_picture_size_enabled">true</bool>
     <!--These app has permission to access aux camera -->
     <string-array name="camera_aux_package_list">
-        <item>org.codehaotian.snapcam</item>
+        <item>org.codeaurora.snapcam</item>
         <item>com.android.camera</item>
         <item>com.milink.service</item>
         <item>com.miui.cit</item>

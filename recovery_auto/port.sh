@@ -20,10 +20,12 @@ if [ -e "$W/keybox" ]; then
   ln -s "$W/keybox" "$S/../keybox"
 fi
 cd "$S"
-patch --batch --forward --fuzz=0 -p1 < "$P/recovery_auto/display.patch"
+if [ ! -f devices/meizu20Inf/fod_spotlight/MeizuColor.java ]; then
+  patch --batch --forward --fuzz=0 -p1 < "$P/recovery_auto/display.patch"
+fi
 grep -q 'tx.setScale(spot, scaleX, scaleY)' devices/meizu20Inf/fod_spotlight/MeizuFodSpotlight.java
 grep -q 'MeizuColor' devices/meizu20Inf/fod_spotlight/patch_miui_services.py
 cp "$P/recovery_auto/dev_props.py" lib/
 sed -i '/^ADBEOF$/a\  python3 "$HERE/lib/dev_props.py" "$SYS_BP" "$VENDOR_BP" "$FIXES/adb_debug.prop"' port_m2392.sh
 test "$(grep -c 'lib/dev_props.py' port_m2392.sh)" = 1
-bash ./port_m2392.sh --profile dev --millet --with-ambient-streaming --with-ksu-modules
+bash ./port_m2392.sh --profile dev --millet --with-ambient-streaming --with-ksu-modules --no-pif

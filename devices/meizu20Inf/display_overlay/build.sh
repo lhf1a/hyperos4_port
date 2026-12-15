@@ -17,10 +17,11 @@ if [ -n "${ANDROID_PLATFORM_JAR:-}" ] && [ -f "$ANDROID_PLATFORM_JAR" ]; then
 else
   ANDROID_JAR="/home/kanoyami/nte-ue-gradle/sdk/platforms/android-35/android.jar"
 fi
-HAOTIAN_FW_RES="$HERE/../../../../haotian_os4/fs/system/system/framework/framework-res.apk"
-HAOTIAN_MIUI_RES="$HERE/../../../../haotian_os4/fs/system_ext/framework/framework-ext-res/framework-ext-res.apk"
-if [ -f "$HAOTIAN_FW_RES" ]; then
-  FW_RES="$HAOTIAN_FW_RES"
+DONOR_FS="${DONOR_FS:-$HERE/../../../../haotian_os4/fs}"
+DONOR_FW_RES="$DONOR_FS/system/system/framework/framework-res.apk"
+DONOR_MIUI_RES="$DONOR_FS/system_ext/framework/framework-ext-res/framework-ext-res.apk"
+if [ -f "$DONOR_FW_RES" ]; then
+  FW_RES="$DONOR_FW_RES"
 else
   FW_RES="$ANDROID_JAR"
 fi
@@ -59,8 +60,8 @@ build_rro() {
 }
 
 build_rro Meizu20InfDisplayFrameworkOverlay
-if [ -f "$HAOTIAN_MIUI_RES" ]; then
-  build_rro Meizu20InfDisplayMiuiOverlay -I "$HAOTIAN_MIUI_RES"
+if [ -f "$DONOR_MIUI_RES" ]; then
+  build_rro Meizu20InfDisplayMiuiOverlay -I "$DONOR_MIUI_RES"
 else
   build_rro Meizu20InfDisplayMiuiOverlay
 fi

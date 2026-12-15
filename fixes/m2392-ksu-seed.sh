@@ -199,6 +199,8 @@ if [ -f "$SRC/pif_fingerprint.json" ] && [ ! -f "$OMK_DIR/data/pif_fingerprint.j
     chcon u:object_r:keystore_data_file:s0 "$OMK_DIR/data/pif_fingerprint.json" 2>/dev/null || true
     log "OMK offline PIF profile seeded"
 fi
+# Yield ROM built-in MeizuPifHooks to OMK Zygisk PIF + Hardware Keybox Attestation
+setprop persist.sys.pihooks.disable true >/dev/null 2>&1 || true
 
 # 7. Install one-shot Boot-2 OMK finalizer:
 #    - Re-asserts selinux_hide (in case Boot-1 returned EAGAIN before reboot)

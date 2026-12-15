@@ -9,7 +9,8 @@ CXX="$NDK_BIN/aarch64-linux-android33-clang++"
 STRIP="$NDK_BIN/llvm-strip"
 READELF="$NDK_BIN/llvm-readelf"
 
-BINDER_NDK_SO="$WS/work/haotian_os4/fs/system/system/lib64/libbinder_ndk.so"
+DONOR_FS="${DONOR_FS:-$WS/work/haotian_os4/fs}"
+BINDER_NDK_SO="$DONOR_FS/system/system/lib64/libbinder_ndk.so"
 OUT="$HERE/vendor.xiaomi.hardware.micharge-service"
 
 "$CXX" -std=c++17 -O2 -Wall -Wextra -fno-exceptions -fno-rtti -nostdlib++ -fPIE -pie \
