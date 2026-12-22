@@ -1,5 +1,20 @@
 # 魅族 20 INFINITY（m2392）HyperOS 4 更新日志
 
+## 2026-12-22　pudding OS4.0.8.0 基线、BTF/`sched_ext` 晋升与超级小爱硬件语音唤醒
+
+- **受保护构建路线晋升（BTF + `sched_ext` 默认启用）**：
+  - 将 `m2392_btf.config`（`CONFIG_LTO_NONE=y` + `CONFIG_DEBUG_INFO_BTF=y` + `CONFIG_SCHED_CLASS_EXT=y`，保留 `CONFIG_RUST=y`/`CONFIG_ASHMEM=y` 且关闭 split module BTF 以控制 `vendor_dlkm` 体积）正式合入 `build_m2392_k618.sh`、`pack_m2392_k618.sh`、`build_m2392_su_pipeline.sh` 与 `build_pudding_prod.sh`（默认 `ENABLE_BTF=1` / `--btf`，`PAHOLE` 自动解析 `work/tools/bin/pahole` v1.30；`--no-btf` / `ENABLE_BTF=0` 保留旧 ThinLTO 兼容）。
+  - `pack_m2392_k618.sh` 在 `dist/variant.txt` 输出 `BTF` 与 `SCHED_EXT` 标记，并补充 `STOCK_RAMDISK` 自动回退查找。
+- **默认供体迁移至 pudding OS4.0.8.0.XPCCNXM**：
+  - 集成普通屏/PVT 亮度曲线、SDR OPR 阈值、运营商配置路径（`/product/etc/cust_features`）与游戏助手横屏旋转修复；保留生产静默配置、CPU 统计及功耗配置校准。
+- **Root 与内核驱动更新**：
+  - Root 方案切换为内置 **SukiSU Nova** + SUSFS v2.4.0 Inline Hook + `df_gpu_vfs`（零常驻每 UID GPU VFS 代理）；
+  - 修复蓝牙 UART 唤醒 IRQ 与 runtime suspend 期间 RFR 保持、修复 `dwc3-gadget-active` 唤醒锁泄漏、新增无线反向充电支持；
+  - 显示/AOD 集成全屏 Normal-Mode AOD 10 nit 蒙版过暗修复、固定亮度硬件 Idle-Mode AOD（`0x02a0` / `m2392_aod_low_dbv`）、左侧音量键/相机快捷与 AOD 定时策略守护。
+- **音频与超级小爱硬件 LPI 语音唤醒**：
+  - 集成纯软件 Dolby Atmos DAP + DMS@2.0 并修复 MiSound 音效切换；
+  - 集成 `lib/patch_pal_st_lab.py`（修复 `libar-pal.so` `SVAInterface::GenerateCallbackEvent` 在标准 `RecognitionConfig(data=null)` 下跳过 FTRT 关键词缓存的问题）、小米 PDK6 `QC_VOICE_UI` 配置、Kalama（SM8550 / EAI2 v2.12）一阶段模型 `/odm/etc/XiaoAiTongXueMi.udm`，并关闭原厂 Flyme XML 遗留的 `enable_debug_dumps="true"` 避免触发写盘；实测息屏/锁屏真 LPI（`ADC_LOW_PWR`）零误触发唤醒且不阻碍 `s2idle` 深睡。
+
 ## 2026-12-02　屏幕系统 R 角与 DisplayShape 校准
 
 - 对齐官方 Flyme 12.5.1（`FrameworksResTarget_Vendor.apk` 与 `FlymeLauncher` `TaskCornerRadius.getWindowCornerRadius()` 针对 `mars` 的 `20dp` 定义）及 `m2392` 1368×3192 @ 560dpi（511 ppi）屏幕实参：

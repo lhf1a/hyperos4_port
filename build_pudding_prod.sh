@@ -9,12 +9,19 @@ fi
 
 base=$(cd "$(dirname "$0")" && pwd -P)
 work=$(cd "$base/.." && pwd -P)
+ENABLE_BTF="${ENABLE_BTF:-1}"
 default_dist="$work/build_k618_root_pudding_prod/dist"
-[[ -d $default_dist ]] || default_dist="$work/build_k618_root_20261214/dist"
+if [[ $ENABLE_BTF == 0 && ! -d $default_dist ]]; then
+  default_dist="$work/build_k618_root_20261214/dist"
+fi
 KDIST=$(realpath -e "${KDIST:-$default_dist}")
 export KDIST
-for flag in VARIANT=root MILLET=1 SERIAL_CONSOLE=0; do
-  grep -Fxq "$flag" "$KDIST/variant.txt" || { echo "Expected $flag in $KDIST/variant.txt" >&2; exit 1; }
+required_flags=(VARIANT=root MILLET=1 SERIAL_CONSOLE=0)
+if [[ $ENABLE_BTF == 1 ]]; then
+  required_flags+=(BTF=1 SCHED_EXT=1)
+fi
+for flag in "${required_flags[@]}"; do
+  grep -Fxq "$flag" "$KDIST/variant.txt" || { echo "Expected $flag in $KDIST/variant.txt (pass ENABLE_BTF=0 for legacy non-BTF KDIST)" >&2; exit 1; }
 done
 for image in boot dtbo vendor_boot vendor_dlkm system_dlkm; do
   test -s "$KDIST/$image.img" || { echo "Missing $KDIST/$image.img" >&2; exit 1; }
@@ -44,6 +51,8 @@ export INCLUDE_KSU_MODULES=0 INCLUDE_AMBIENT_STREAMING=1 ENABLE_BUILTIN_PIF=1
 
 dev=devices/meizu20Inf
 test -f "$dev/pif_hooks/patch_framework_pif.py"
+test -x lib/patch_pal_st_lab.py
+test -s "$dev/soundtrigger/XiaoAiTongXueMi.udm"
 # The port now owns both fixes. Never re-apply the historical staging patches.
 test -s "$dev/game_dock/patch_game_rotation.py"
 test "$(grep -Ec '^ +python3 -B .*game_dock/patch_game_rotation.py' port_m2392.sh)" = 1
@@ -72,6 +81,9 @@ cmp "$rro" "$WORK_BUILD/product/overlay/MiuiDefaultConfigOverlay.apk"
 test "$(readlink "$WORK_BUILD/system/mi_ext/product/etc/cust_features")" = /product/etc/cust_features
 test -s "$WORK_BUILD/product/etc/cust_features/cust_sim_features.xml"
 test -s "$WORK_BUILD/product/etc/cust_features/device_features.xml"
+cmp "$dev/soundtrigger/XiaoAiTongXueMi.udm" "$WORK_BUILD/odm/etc/XiaoAiTongXueMi.udm"
+grep -Fq '61696d69-30f2-11e6-b0ac-40a8f03d3f1b' "$WORK_BUILD/vendor/etc/audio/sku_kalama/resourcemanager_kalama_qrd.xml"
+grep -Fq 'enable_debug_dumps="false"' "$WORK_BUILD/vendor/etc/audio/sku_kalama/resourcemanager_kalama_qrd.xml"
 
 day=$(date +%Y%m%d)
 prefix="HyperOS4-m2392-k618-OS$version-root-prod-$day"

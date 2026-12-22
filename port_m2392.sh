@@ -90,7 +90,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     -h|--help)
-      echo "Usage: $(basename "$0") [--donor pudding|haotian] [--profile prod|dev] [--millet|--no-millet] [--with-ksu-modules|--no-ksu-modules] [--with-ambient-streaming|--no-ambient-streaming] [--with-pif|--no-pif]"
+      echo "Usage: $(basename "$0") [--donor pudding|haotian] [--profile prod|dev] [--millet|--no-millet] [--idle-aod|--no-idle-aod] [--with-ksu-modules|--no-ksu-modules] [--with-ambient-streaming|--no-ambient-streaming] [--with-pif|--no-pif]"
       echo "Default donor: pudding (OS4.0.8.0.XPCCNXM); --donor haotian selects the legacy donor."
       exit 0
       ;;
@@ -378,6 +378,110 @@ for arg in sys.argv[1:]:
     path.write_text(new_text)
     print(f"Stripped unsupported haptics output mixPort from {path}")
 PYEOF
+
+# Enable Super XiaoAI (com.miui.voicetrigger) hardware voice wakeup on m2392:
+# 1) Patch libar-pal.so so SVAInterface::GenerateCallbackEvent retains the FTRT
+#    keyword audio buffer when VoiceTrigger uses standard RecognitionConfig(data=null).
+# 2) Register Xiaomi VoiceTrigger UUID (61696d69-30f2-11e6-b0ac-40a8f03d3f1b) as a
+#    PDK6-only QC_VOICE_UI stream_config in resourcemanager_kalama_qrd.xml and disable
+#    Flyme's leftover enable_debug_dumps="true" (which otherwise writes *.bin dumps to
+#    /data/vendor/audio/ on every wakeup).
+# 3) Install the Kalama (SM8550, EAI2 v2.12) Stage-1 model to /odm/etc/XiaoAiTongXueMi.udm.
+python3 "$HERE/lib/patch_pal_st_lab.py" "$VENDOR/lib64/libar-pal.so"
+python3 - "$VENDOR/etc/audio/sku_kalama/resourcemanager_kalama_qrd.xml" <<'PYEOF'
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+
+# Disable debug PCM dumps to /data/vendor/audio/{dsp_output,lab_reading,det_event}_*.bin
+text = text.replace('<param enable_debug_dumps="true" />', '<param enable_debug_dumps="false" />')
+assert '<param enable_debug_dumps="false" />' in text, f"Missing enable_debug_dumps in {path}"
+
+xiaomi_uuid = "61696d69-30f2-11e6-b0ac-40a8f03d3f1b"
+if xiaomi_uuid not in text:
+    anchor = "            <!-- Hotword Voice UI-->"
+    assert anchor in text, f"Missing Hotword Voice UI anchor in {path}"
+    xiaomi_block = """            <!-- Xiaomi VoiceTrigger (Super XiaoAI) Voice UI -->
+            <stream_config>
+                <name>QC_VOICE_UI</name>
+                <param vendor_uuid="61696d69-30f2-11e6-b0ac-40a8f03d3f1b" />
+                <param merge_first_stage_sound_models="false" />
+                <!--For now total 3 engines are supported, if more engine instances are needed,-->
+                <!-- do update acdb and usecaseKvManager.xml files by adding more instances    -->
+                <param pdk_first_stage_max_engine_count="3"/>
+                <!-- Profile specific data which the algorithm can support -->
+                <param capture_keyword="2000" /> <!-- Default history buffer length -->
+                <param client_capture_read_delay="2000" /> <!-- reserved buffer duration for rt data -->
+                <param pre_roll_duration="500" /> <!-- Default preroll duration -->
+                <!-- durations in us -->
+                <param kw_start_tolerance="360000" />
+                <param kw_end_tolerance="240000" />
+                <param data_before_kw_start="360000" />
+                <param data_after_kw_end="480000" />
+                <param sample_rate="16000" />
+                <param bit_width="16" />
+                <!-- Module output channels -->
+                <param out_channels="1" />
+                <operating_modes>
+                    <low_power capture_profile_handset="DUAL_MIC_16KHZ_16BIT_FFNS" capture_profile_headset="SINGLE_MIC_16KHZ_16BIT_HEADSET_RAW_LPI" />
+                    <high_performance capture_profile_handset="DUAL_MIC_16KHZ_16BIT_FFECNS" capture_profile_headset="SINGLE_MIC_16KHZ_16BIT_HEADSET_FFECNS" />
+                    <high_performance_and_charging capture_profile_handset="DUAL_MIC_16KHZ_16BIT_FFECNS" capture_profile_headset="SINGLE_MIC_16KHZ_16BIT_HEADSET_FFECNS" />
+                </operating_modes>
+                <sound_model_info>
+                    <first_stage_module_params>
+                        <param module_type="PDK" />
+                        <param load_sound_model_ids="0xC0000008, 0x0800124E" />
+                        <param unload_sound_model_ids="0xC0000008, 0x08001250" />
+                        <param wakeup_config_ids="0xC0000008, 0x08001049" />
+                        <param buffering_config_ids="0xC0000008, 0x0800124F" />
+                        <param engine_reset_ids="0xC0000008, 0x08001051" />
+                    </first_stage_module_params>
+                    <arm_ss_module_params>
+                        <!-- Options are "KEYWORD_DETECTION", "USER_VERIFICATION", "CUSTOM_DETECTION" -->
+                        <param sm_detection_type= "KEYWORD_DETECTION" />
+                        <param sm_id="0x2" />
+                        <param module_lib="libcapiv2svacnnvendor.so" />
+                        <param sample_rate="16000" />
+                        <param bit_width="16" />
+                        <param channel_count="1" />
+                    </arm_ss_module_params>
+                    <arm_ss_module_params>
+                        <param sm_detection_type= "USER_VERIFICATION" />
+                        <param sm_id="0x4" />
+                        <param module_lib="libcapiv2uvvendor.so" />
+                        <param sample_rate="16000" />
+                        <param bit_width="16" />
+                        <param channel_count="1" />
+                    </arm_ss_module_params>
+                    <arm_ss_module_params>
+                        <param sm_detection_type= "KEYWORD_DETECTION" />
+                        <param sm_id="0x8" />
+                        <param module_lib="libcapiv2svarnnvendor.so" />
+                        <param sample_rate="16000" />
+                        <param bit_width="16" />
+                        <param channel_count="1" />
+                    </arm_ss_module_params>
+                    <arm_ss_module_params>
+                        <param sm_detection_type= "KEYWORD_DETECTION" />
+                        <param sm_id="0x40" />
+                        <param module_lib="libcapiv2udk7vendor.so" />
+                        <param sample_rate="16000" />
+                        <param bit_width="16" />
+                        <param channel_count="1" />
+                    </arm_ss_module_params>
+                </sound_model_info>
+            </stream_config>
+"""
+    text = text.replace(anchor, xiaomi_block + anchor, 1)
+
+ET.fromstring(text)
+path.write_text(text, encoding="utf-8")
+print(f"Patched SoundTrigger QC_VOICE_UI (Xiaomi PDK6) and disabled debug dumps in {path}")
+PYEOF
+install -m 0644 "$DEV_DIR/soundtrigger/XiaoAiTongXueMi.udm" "$ODM/etc/XiaoAiTongXueMi.udm"
 
 # QCRIL reads poweron_opt from its database. Apply the same migration to the
 # seed for clean installs and ship it for devices that keep /data/vendor/radio.
@@ -2318,6 +2422,7 @@ python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/libmeizu_cam_prop.so" vendo
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/hw/sensors.m2392_xiaomi.so" vendor_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/sensors/hals.conf" vendor_configs_file 0644
 python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "etc/aac/192_HapticsVideo_24k.bin" vendor_configs_file 0644
+python3 "$EROFS_CFG" set "$WORK_BUILD" odm "etc/XiaoAiTongXueMi.udm" vendor_configs_file 0644
 if [ "$INCLUDE_AMBIENT_STREAMING" = "1" ]; then
   python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/permissions/privapp-permissions-ambient-streaming.xml" system_file 0644
   python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/sysconfig/google_cross_device.xml" system_file 0644
