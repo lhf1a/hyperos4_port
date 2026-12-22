@@ -3,3 +3,9 @@ persist.vendor.display.miui.composer_boost=4-7
 persist.sys.miui_animator_sched.big_prime_cores=3-7
 persist.sys.miui_animator_sched.sched_threads=2
 persist.sys.miui_animator_sched.bigcores=3-6
+
+# Fixed Full-Screen AOD wallpaper dim mask (MiuiConfigs.FULL_AOD_FIXED_BRIGHTNESS).
+# With config_autoDisplayValuesNitsWhenDoze locked at 10.0 nits (< 30 nits inflection),
+# MiuiFullAodManager otherwise clamps wallpaperBlack to 0.80 (80% black mask).
+# 0.40 keeps clock/notifications highlighted over a clearly visible dimmed wallpaper.
+ro.miui.special.aod.mask=0.40
