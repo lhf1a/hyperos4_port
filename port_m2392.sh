@@ -19,8 +19,8 @@ OUT="${OUT:-$HERE/out}"
 OUT_PARTS="$OUT/partitions"
 
 INCLUDE_SU_MANAGER="${INCLUDE_SU_MANAGER:-auto}"
-SU_MANAGER_APK="${SU_MANAGER_APK:-$WS/work/downloads/bakasu/BakaSU-arm64-v8a-release.apk}"
-SU_MANAGER_PKG="${SU_MANAGER_PKG:-com.resukisu.resukisu}"
+SU_MANAGER_APK="${SU_MANAGER_APK:-$WS/work/downloads/sukisu_nova/SukiSU_Nova_v3.0.0_35000-arm64-v8a-release.apk}"
+SU_MANAGER_PKG="${SU_MANAGER_PKG:-com.sukisu.nova}"
 SU_MANAGER_NAME="${SU_MANAGER_NAME:-${SU_MANAGER_PKG}-1}"
 # Pre-bundled KSU modules are opt-in (default 0 for clean standard production builds).
 INCLUDE_KSU_MODULES="${INCLUDE_KSU_MODULES:-0}"
@@ -531,17 +531,17 @@ cp -f "$WS/work/ref/build_local_hyperos/common_files/NQNfcNci/NQNfcNci.apk" \
       "$SYS/app/NQNfcNci/NQNfcNci.apk"
 
 # Optional SU Manager preinstall into /product/data-app (auto-installed into /data/app on first boot,
-# required so BakaSU throne_tracker recognizes the manager under /data/app and user can upgrade/uninstall it).
+# required so SukiSU Nova throne_tracker recognizes the manager under /data/app and user can upgrade/uninstall it).
 # Note: HyperOS PreinstallApp copies /product/data-app/<name>/<name>.apk -> /data/app/<name>/base.apk,
-# while BakaSU/KernelSU get_pkg_from_apk_path() extracts the package name from "<pkg>-<suffix>" before
+# while SukiSU Nova/KernelSU get_pkg_from_apk_path() extracts the package name from "<pkg>-<suffix>" before
 # the first '-' in the parent directory of base.apk. Therefore <name> must be "<pkg>-<suffix>" (e.g.
-# com.resukisu.resukisu-1), otherwise first boot fails with "Failed to get package name from apk path".
+# com.sukisu.nova-1), otherwise first boot fails with "Failed to get package name from apk path".
 if [ "$INCLUDE_SU_MANAGER" = "1" ]; then
   [ -f "$SU_MANAGER_APK" ] || { echo "ERROR: INCLUDE_SU_MANAGER=1 but missing APK: $SU_MANAGER_APK" >&2; exit 1; }
   case "$SU_MANAGER_NAME" in
     "${SU_MANAGER_PKG}-"*) ;;
     *)
-      echo "ERROR: SU_MANAGER_NAME ('$SU_MANAGER_NAME') must start with '${SU_MANAGER_PKG}-' so /data/app/$SU_MANAGER_NAME/base.apk is parseable by BakaSU throne_tracker." >&2
+      echo "ERROR: SU_MANAGER_NAME ('$SU_MANAGER_NAME') must start with '${SU_MANAGER_PKG}-' so /data/app/$SU_MANAGER_NAME/base.apk is parseable by SukiSU Nova throne_tracker." >&2
       exit 1
       ;;
   esac
@@ -646,10 +646,19 @@ import json, os, shutil, sys, zipfile
 
 apk_path, mod_dir, stage_dir, vendor_dir = sys.argv[1:]
 
-# 1. Extract ksud from BakaSU Manager APK
+# 1. Extract ksud from Manager APK (supports both libksud.so and obfuscated SukiSU Nova lib*.so)
 with zipfile.ZipFile(apk_path, "r") as zf:
-    ksud_bytes = zf.read("lib/arm64-v8a/libksud.so")
-assert len(ksud_bytes) > 1_000_000, f"Unexpected ksud size: {len(ksud_bytes)}"
+    ksud_entry = "lib/arm64-v8a/libksud.so"
+    if ksud_entry not in zf.namelist():
+        cands = [
+            info for info in zf.infolist()
+            if info.filename.startswith("lib/arm64-v8a/") and info.filename.endswith(".so") and info.file_size > 1_000_000
+        ]
+        cands.sort(key=lambda i: i.file_size, reverse=True)
+        assert cands, f"Could not find ksud binary in {apk_path}"
+        ksud_entry = cands[0].filename
+    ksud_bytes = zf.read(ksud_entry)
+assert ksud_bytes[:4] == b"\x7fELF" and len(ksud_bytes) > 1_000_000, f"Unexpected ksud binary ({ksud_entry}): {len(ksud_bytes)}"
 ksud_out = os.path.join(stage_dir, "ksud")
 with open(ksud_out, "wb") as f:
     f.write(ksud_bytes)

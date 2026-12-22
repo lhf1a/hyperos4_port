@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.meizu.m2392.aodguard"
+    android:versionCode="1"
+    android:versionName="1.0-m2392">
+
+    <uses-sdk
+        android:minSdkVersion="33"
+        android:targetSdkVersion="35" />
+
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Granted via /product/etc/permissions/privapp-permissions-aod-schedule-guard.xml -->
+    <uses-permission android:name="android.permission.INJECT_EVENTS" />
+
+    <application
+        android:allowBackup="false"
+        android:extractNativeLibs="false"
+        android:label="AODScheduleGuard">
+
+        <receiver
+            android:name="com.meizu.m2392.aodguard.BootReceiver"
+            android:directBootAware="true"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name="com.meizu.m2392.aodguard.AlarmReceiver"
+            android:enabled="true"
+            android:exported="false" />
+    </application>
+</manifest>

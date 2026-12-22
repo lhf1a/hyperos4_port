@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- AOD Schedule Guard (m2392): enforces the aod_start/aod_end timing-style
+     window that com.miui.aod fails to arm under Doze for wrap-around windows.
+     INJECT_EVENTS is signature|privileged|development; the priv-app allowlist
+     grants it so the guard can power-cycle the screen via `input keyevent 26`. -->
+<permissions>
+    <privapp-permissions package="com.meizu.m2392.aodguard">
+        <permission name="android.permission.INJECT_EVENTS"/>
+    </privapp-permissions>
+</permissions>

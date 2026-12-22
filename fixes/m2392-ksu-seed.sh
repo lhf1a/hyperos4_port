@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # One-shot first-boot seeder for Meizu 20 INFINITY (m2392) HyperOS 4 root builds.
-# Installs default KSU modules, configures BakaSU/SUSFS/OMK/HMA defaults, and sets up
+# Installs default KSU modules, configures SukiSU Nova/SUSFS/OMK/HMA defaults, and sets up
 # Cross-Device Services & dev-profile ro.debuggable coherence.
 
 SENTINEL="/data/adb/.m2392_ksu_seeded_v1"
@@ -53,20 +53,20 @@ install_apk_retry() {
 
 OK=1
 
-# 1. Verify BakaSU Manager APK (preinstalled via /product/data-app by HyperOS PreinstallApp)
-if ! pm path com.resukisu.resukisu >/dev/null 2>&1; then
-    for cand in /product/data-app/com.resukisu.resukisu-*/com.resukisu.resukisu-*.apk "$SRC/BakaSU-arm64-v8a-release.apk"; do
+# 1. Verify SukiSU Nova Manager APK (preinstalled via /product/data-app by HyperOS PreinstallApp)
+if ! pm path com.sukisu.nova >/dev/null 2>&1; then
+    for cand in /product/data-app/com.sukisu.nova-*/com.sukisu.nova-*.apk "$SRC"/SukiSU_Nova_*-arm64-v8a-release.apk; do
         [ -f "$cand" ] || continue
-        if install_apk_retry "$cand" com.resukisu.resukisu; then
-            log "BakaSU manager APK installed from $cand"
+        if install_apk_retry "$cand" com.sukisu.nova; then
+            log "SukiSU Nova manager APK installed from $cand"
             break
         fi
     done
 fi
-if pm path com.resukisu.resukisu >/dev/null 2>&1; then
-    log "BakaSU manager APK ready"
+if pm path com.sukisu.nova >/dev/null 2>&1; then
+    log "SukiSU Nova manager APK ready"
 else
-    log "WARN: BakaSU manager APK not yet visible via pm"
+    log "WARN: SukiSU Nova manager APK not yet visible via pm"
 fi
 
 # 2. Bootstrap /data/adb/ksud + /data/adb/ksu/bin/{busybox,resetprop}
@@ -136,7 +136,7 @@ if [ -f "$SRC/04_fusehide.zip" ]; then
     fi
 fi
 
-# 5. Configure BakaSU kernel features & SUSFS hiding rules
+# 5. Configure SukiSU Nova kernel features & SUSFS hiding rules
 /data/adb/ksud feature set selinux_hide 1 >>"$LOG" 2>&1 || true
 /data/adb/ksud feature set shell_su_adb_only 1 >>"$LOG" 2>&1 || true
 if [ "$ENABLE_EARLY_ADB" = "1" ]; then
@@ -149,7 +149,7 @@ fi
 /data/adb/ksud susfs config sus_path add /data/adb >>"$LOG" 2>&1 || true
 /data/adb/ksud susfs config sus_map add /dev/__properties__/u:object_r:qemu_sf_lcd_density_prop:s0 >>"$LOG" 2>&1 || true
 /data/adb/ksud susfs config sus_map add /dev/__properties__/u:object_r:qemu_hw_prop:s0 >>"$LOG" 2>&1 || true
-/data/adb/ksud susfs config priority_uid_filter add com.resukisu.resukisu,io.github.xiaotong6666.fusehide,org.frknkrc44.hma_oss,com.termux >>"$LOG" 2>&1 || true
+/data/adb/ksud susfs config priority_uid_filter add com.sukisu.nova,io.github.xiaotong6666.fusehide,org.frknkrc44.hma_oss,com.termux >>"$LOG" 2>&1 || true
 
 # 6. Pre-seed CustomMyKeymint (OMK): Keybox, injector scope, SOTER Forge, offline PIF profile
 OMK_DIR=/data/misc/keystore/omk
@@ -247,14 +247,14 @@ cat <<'OMK_INIT_EOF' > /data/adb/boot-completed.d/m2392_omk_init.sh
 OMK_INIT_EOF
 chmod 0755 /data/adb/boot-completed.d/m2392_omk_init.sh
 
-# 8. Dev-profile pre-Zygote ro.debuggable coherence (keeps early ADB + BakaSU adb_root intact
+# 8. Dev-profile pre-Zygote ro.debuggable coherence (keeps early ADB + SukiSU Nova adb_root intact
 #    while preventing Build.IS_DEBUGGABLE vs ro.debuggable mismatch in Duck Detector)
 if [ "$ENABLE_EARLY_ADB" = "1" ]; then
     mkdir -p /data/adb/post-fs-data.d
     cat <<'COH_EOF' > /data/adb/post-fs-data.d/fix_duck_coherence.sh
 #!/system/bin/sh
 # Reset ro.debuggable before Zygote starts so Build.IS_DEBUGGABLE matches ro.debuggable=0
-# (early ADB before post-fs-data stays enabled; adb root works via BakaSU adb_root=1)
+# (early ADB before post-fs-data stays enabled; adb root works via SukiSU Nova adb_root=1)
 RESETPROP=/data/adb/ksu/bin/resetprop
 if [ -x "$RESETPROP" ]; then
     "$RESETPROP" -n ro.debuggable 0 >/dev/null 2>&1 || true
