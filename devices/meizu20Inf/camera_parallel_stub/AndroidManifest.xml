@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.android.camera"
-    android:versionCode="26000002"
-    android:versionName="26.0.2-m2392-flyme-bridge">
+    android:versionCode="26000003"
+    android:versionName="26.0.3-m2392-flyme-bridge">
 
     <uses-sdk
         android:minSdkVersion="33"
@@ -18,6 +18,11 @@
         android:directBootAware="true"
         android:extractNativeLibs="false"
         android:label="MiuiCameraBridge">
+
+        <!-- Advertise HyperOS lockscreen camera shortcut (CAMERA_CAPTURE) so MIUIAod renders the bottom-right camera button -->
+        <meta-data
+            android:name="miui_keyguard_shortcuts"
+            android:resource="@xml/miui_keyguard_shortcuts" />
 
         <!-- Satisfies HyperOS MIUIGallery SpecialTypesProvider query when stock MiuiCamera is removed -->
         <provider

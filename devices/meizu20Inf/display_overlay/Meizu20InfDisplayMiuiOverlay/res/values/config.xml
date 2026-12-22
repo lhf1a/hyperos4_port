@@ -306,10 +306,9 @@
         <item>10000</item>
     </array>
 
-    <!-- Full-Screen AOD auto-brightness curve (DozeAutoBrightnessController + MiuiFullAodManager).
-         Calibrated for m2392 Normal-Mode OLED so indoor rooms (100..500 lux) stay at 16..25 nits
-         with smooth wallpaperBlack dimming (0.52..0.38) instead of jumping straight to 30..36 nits
-         at 50 lux, while ramping up to 31..65 nits outdoors (1000..4000 lux). -->
+    <!-- Full-Screen / Idle AOD brightness locked to fixed 10.0 nits to match
+         m2392 hardware Idle-Mode (0x39) DBV 0x02a0 without jumping bright 6s
+         after lock or oscillating across ambient light changes. -->
     <integer-array name="config_autoBrightnessLevelsWhenDoze" translatable="false">
         <item>1</item>
         <item>2</item>
@@ -338,31 +337,31 @@
         <item>4000</item>
     </integer-array>
     <array name="config_autoDisplayValuesNitsWhenDoze" translatable="false">
-        <item>2.0</item>
-        <item>2.2</item>
-        <item>2.5</item>
-        <item>2.8</item>
-        <item>3.1</item>
-        <item>3.5</item>
-        <item>3.9</item>
-        <item>4.3</item>
-        <item>4.7</item>
-        <item>5.1</item>
-        <item>5.5</item>
-        <item>7.0</item>
-        <item>8.5</item>
-        <item>10.5</item>
-        <item>13.0</item>
-        <item>16.0</item>
-        <item>19.0</item>
-        <item>21.5</item>
-        <item>25.0</item>
-        <item>31.0</item>
-        <item>38.0</item>
-        <item>44.0</item>
-        <item>50.0</item>
-        <item>56.0</item>
-        <item>61.0</item>
-        <item>65.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
+        <item>10.0</item>
     </array>
 </resources>

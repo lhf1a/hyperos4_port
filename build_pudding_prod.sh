@@ -58,7 +58,11 @@ if [[ $mode == --check ]]; then
   exit 0
 fi
 
-bash ./port_m2392.sh --donor pudding --profile prod --millet --no-ksu-modules --with-ambient-streaming
+idle_aod_flag=()
+if [[ ${M2392_IDLE_AOD:-0} == 1 ]]; then
+  idle_aod_flag=(--idle-aod)
+fi
+bash ./port_m2392.sh --donor pudding --profile prod --millet --no-ksu-modules --with-ambient-streaming "${idle_aod_flag[@]}"
 for suffix in '' _pvt; do
   src="display_id_4630946425541686403$suffix.xml"
   cmp "$dev/displayconfig/$src" "$WORK_BUILD/product/etc/displayconfig/$src"

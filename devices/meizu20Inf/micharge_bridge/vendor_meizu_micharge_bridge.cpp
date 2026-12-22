@@ -203,6 +203,25 @@ static void readSysfsOrDefault(const char *path, const char *fallback, char *out
     }
 }
 
+static int writeSysfsStr(const char *path, const char *val) {
+    if (!path || !val) {
+        return -EINVAL;
+    }
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+        ALOGE("open(%s) for write failed: %s", path, strerror(errno));
+        return -errno;
+    }
+    size_t len = strlen(val);
+    ssize_t n = write(fd, val, len);
+    int err = (n < 0) ? -errno : (static_cast<size_t>(n) == len ? 0 : -EIO);
+    close(fd);
+    if (err != 0) {
+        ALOGE("write(%s, %s) failed: %d", path, val, err);
+    }
+    return err;
+}
+
 static bool isSafeNodeName(const char *name) {
     if (!name || !name[0]) {
         return false;
@@ -253,6 +272,14 @@ static void resolveCommonNode(const char *key, const char *primaryDir, char *out
     }
     if (strcmp(key, "signal_strength") == 0) {
         readSysfsOrDefault("/sys/class/power_supply/wireless/signal_strength", "0", out, cap);
+        return;
+    }
+    if (strcmp(key, "reverse_chg_mode") == 0) {
+        readSysfsOrDefault("/sys/class/power_supply/wireless/reverse_chg_enable", "0", out, cap);
+        return;
+    }
+    if (strcmp(key, "reverse_chg_state") == 0) {
+        readSysfsOrDefault("/sys/class/power_supply/wireless/reverse_chg_stat", "0", out, cap);
         return;
     }
     if (strcmp(key, "soh") == 0) {
@@ -380,8 +407,10 @@ static binder_status_t onTransact(AIBinder * /*binder*/, transaction_code_t code
     case TX_GET_PS_VALUE:
     case TX_GET_SB_STATE:
     case TX_GET_WIRELESS_FW_STATUS:
-    case TX_GET_WIRELESS_REVERSE_STATUS:
         return replyString(out, "0");
+    case TX_GET_WIRELESS_REVERSE_STATUS:
+        readSysfsOrDefault("/sys/class/power_supply/wireless/reverse_chg_stat", "0", buf, sizeof(buf));
+        return replyString(out, buf);
     case TX_GET_FAST_CHARGE_MODE_STATUS:
         return replyString(out, "1");
     case TX_GET_CHARGING_POWER_MAX:
@@ -410,7 +439,8 @@ static binder_status_t onTransact(AIBinder * /*binder*/, transaction_code_t code
         readSysfsOrDefault("/sys/class/power_supply/usb/voltage_now", "0", buf, sizeof(buf));
         return replyString(out, buf);
     case TX_GET_WIRELESS_CHARGING_STATUS:
-        readSysfsOrDefault("/sys/class/power_supply/wireless/online", "0", buf, sizeof(buf));
+        // IMiCharge.getWirelessChargingStatus() maps "1" -> 0 (enabled), "0" -> 1 (disabled)
+        readSysfsOrDefault("/sys/class/power_supply/wireless/reverse_chg_enable", "0", buf, sizeof(buf));
         return replyString(out, buf);
 
     case TX_GET_MI_CHARGE_PATH:
@@ -461,8 +491,12 @@ static binder_status_t onTransact(AIBinder * /*binder*/, transaction_code_t code
 
     case TX_SET_WIRELESS_CHARGING_ENABLED: {
         bool en = false;
-        AParcel_readBool(in, &en);
-        return replyInt32(out, 0);
+        if (AParcel_readBool(in, &en) != STATUS_OK) {
+            return replyInt32(out, -EINVAL);
+        }
+        int rc = writeSysfsStr("/sys/class/power_supply/wireless/reverse_chg_enable",
+                               en ? "1" : "0");
+        return replyInt32(out, rc);
     }
 
     case TX_SET_MI_CHARGE_PATH:
@@ -471,6 +505,12 @@ static binder_status_t onTransact(AIBinder * /*binder*/, transaction_code_t code
     case TX_SET_BATTERY_COMMON_INFO:
         readParcelString(in, key, sizeof(key));
         readParcelString(in, arg2, sizeof(arg2));
+        if (strcmp(key, "reverse_chg_mode") == 0) {
+            bool en = (strcmp(arg2, "1") == 0);
+            int rc = writeSysfsStr("/sys/class/power_supply/wireless/reverse_chg_enable",
+                                   en ? "1" : "0");
+            return replyInt32(out, rc);
+        }
         return replyInt32(out, 0);
 
     case TX_GET_INTERFACE_HASH:

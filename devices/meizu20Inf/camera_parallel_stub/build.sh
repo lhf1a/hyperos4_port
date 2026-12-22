@@ -40,12 +40,23 @@ javac --release 11 -cp "$ANDROID_JAR" -d "$BUILD_DIR/classes" "${JAVA_FILES[@]}"
 mapfile -t CLASS_FILES < <(find "$BUILD_DIR/classes" -name '*.class' | LC_ALL=C sort)
 "$D8" --min-api 33 --lib "$ANDROID_JAR" --output "$BUILD_DIR/dex" "${CLASS_FILES[@]}"
 
-"$AAPT2" link \
-  -I "$ANDROID_JAR" \
-  --manifest "$HERE/AndroidManifest.xml" \
-  --min-sdk-version 33 \
-  --target-sdk-version 35 \
-  -o "$BUILD_DIR/base.apk"
+if [ -d "$HERE/res" ]; then
+  "$AAPT2" compile --dir "$HERE/res" -o "$BUILD_DIR/res.zip"
+  "$AAPT2" link \
+    -I "$ANDROID_JAR" \
+    --manifest "$HERE/AndroidManifest.xml" \
+    --min-sdk-version 33 \
+    --target-sdk-version 35 \
+    -o "$BUILD_DIR/base.apk" \
+    "$BUILD_DIR/res.zip"
+else
+  "$AAPT2" link \
+    -I "$ANDROID_JAR" \
+    --manifest "$HERE/AndroidManifest.xml" \
+    --min-sdk-version 33 \
+    --target-sdk-version 35 \
+    -o "$BUILD_DIR/base.apk"
+fi
 
 python3 - "$BUILD_DIR/base.apk" "$BUILD_DIR/dex/classes.dex" <<'PYEOF'
 import sys, zipfile

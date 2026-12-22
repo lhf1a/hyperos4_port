@@ -31,6 +31,7 @@ AMBIENT_STREAMING_DIR="${AMBIENT_STREAMING_DIR:-$WS/work/pixelos17_port/inputs/a
 ENABLE_BUILTIN_PIF="${ENABLE_BUILTIN_PIF:-1}"
 ENABLE_EARLY_ADB="${ENABLE_EARLY_ADB:-0}"
 ENABLE_MILLET="${ENABLE_MILLET:-1}"
+M2392_IDLE_AOD="${M2392_IDLE_AOD:-0}"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -73,6 +74,14 @@ while [ "$#" -gt 0 ]; do
       ;;
     --no-pif)
       ENABLE_BUILTIN_PIF=0
+      shift
+      ;;
+    --idle-aod)
+      M2392_IDLE_AOD=1
+      shift
+      ;;
+    --no-idle-aod)
+      M2392_IDLE_AOD=0
       shift
       ;;
     --donor)
@@ -423,7 +432,7 @@ chmod 0644 "$PRODUCT/app/MIUIFindDeviceCN/MIUIFindDeviceCN.apk"
 # content://com.xiaomi.camera.parallelservice.provider.SpecialTypesProvider/processing
 # and aborts via Rust Result::unwrap() when stock MiuiCamera is removed.
 if [ ! -f "$DEV_DIR/camera_parallel_stub/MiuiCameraParallelStub.apk" ] || \
-   [ -n "$(find "$DEV_DIR/camera_parallel_stub/src" "$DEV_DIR/camera_parallel_stub/AndroidManifest.xml" -newer "$DEV_DIR/camera_parallel_stub/MiuiCameraParallelStub.apk" 2>/dev/null)" ]; then
+   [ -n "$(find "$DEV_DIR/camera_parallel_stub/src" "$DEV_DIR/camera_parallel_stub/res" "$DEV_DIR/camera_parallel_stub/AndroidManifest.xml" -newer "$DEV_DIR/camera_parallel_stub/MiuiCameraParallelStub.apk" 2>/dev/null)" ]; then
   bash "$DEV_DIR/camera_parallel_stub/build.sh"
 fi
 cp -f "$DEV_DIR/camera_parallel_stub/MiuiCameraParallelStub.apk" "$PRODUCT/app/MiuiCameraParallelStub/MiuiCameraParallelStub.apk"
@@ -1021,6 +1030,10 @@ python3 "$FLYME_WALLET_DIR/patch_secure_element.py" \
   "$SYS/app/SecureElement"
 python3 "$FLYME_WALLET_DIR/patch_nqnfcnci.py" "$SYS/app/NQNfcNci"
 
+# Match Meizu 20 INFINITY's left-side physical volume buttons for the floating volume dialog
+# (leaves the Control Center volume panel untouched).
+python3 "$DEV_DIR/volume_left/patch_volume_left.py" "$PRODUCT/app/MIUISystemUIPlugin"
+
 # HyperOS 4 NQNfcNci (AOSP/MW15 libsn100nfc_nci_jni) uses raw NCI 2.0 NFCEE IDs
 # directly (SN220 eSE = 0xC0), whereas stock Meizu vendor libnfc-*.conf files use
 # legacy logical eSE ID 0x01. Update eSE route entries to 0xC0 so AID/ISO-DEP/Tech A/B/F
@@ -1228,8 +1241,8 @@ on boot
     chmod 0664 /sys/devices/platform/goodix_ts.0/gesture/double_en
     chown system system /sys/devices/platform/mx-gs/gesture_control
     chmod 0664 /sys/devices/platform/mx-gs/gesture_control
-    # Keep BOE NT37290 in Normal-Mode (0x9c) AOD for HyperOS 4 full-screen wallpaper AOD
-    write /sys/module/msm_drm/parameters/m2392_idle_aod 0
+    # Keep BOE NT37290 in Normal-Mode (0x9c) AOD when M2392_IDLE_AOD=0; use hardware Idle-Mode (0x39) AOD when 1.
+    write /sys/module/msm_drm/parameters/m2392_idle_aod __M2392_IDLE_AOD__
 
 on property:init.svc.surfaceflinger=running
     chown system system /sys/kernel/display_drivers/hbm
@@ -1240,7 +1253,7 @@ on property:init.svc.surfaceflinger=running
     chmod 0666 /sys/kernel/display_drivers/fp_result
     chown system system /sys/kernel/display_drivers/panel_status
     chmod 0444 /sys/kernel/display_drivers/panel_status
-    write /sys/module/msm_drm/parameters/m2392_idle_aod 0
+    write /sys/module/msm_drm/parameters/m2392_idle_aod __M2392_IDLE_AOD__
 
 service vendor.meizu.fod_bridge /vendor/bin/hw/vendor.meizu.fod_bridge
     class late_start
@@ -1249,6 +1262,7 @@ service vendor.meizu.fod_bridge /vendor/bin/hw/vendor.meizu.fod_bridge
     interface aidl vendor.xiaomi.hw.touchfeature.ITouchFeature/default
     interface aidl vendor.xiaomi.hardware.displayfeature_aidl.IDisplayFeature/default
 RCEOF
+sed -i "s/__M2392_IDLE_AOD__/${M2392_IDLE_AOD}/g" "$VENDOR/etc/init/vendor.meizu.fod_bridge.rc"
 
 cat > "$VENDOR/etc/vintf/manifest/vendor.meizu.fod_bridge.xml" <<'XMLEOF'
 <manifest version="1.0" type="device">
@@ -1300,6 +1314,18 @@ service vendor.xiaomi.hardware.micharge-service /vendor/bin/hw/vendor.xiaomi.har
     user system
     group system
     interface aidl vendor.xiaomi.hardware.micharge.IMiCharge/default
+
+on boot
+    chown system system /sys/class/power_supply/wireless/reverse_chg_enable
+    chmod 0664 /sys/class/power_supply/wireless/reverse_chg_enable
+    chown system system /sys/class/power_supply/wireless/wireless_boost_en
+    chmod 0664 /sys/class/power_supply/wireless/wireless_boost_en
+
+on property:sys.boot_completed=1
+    chown system system /sys/class/power_supply/wireless/reverse_chg_enable
+    chmod 0664 /sys/class/power_supply/wireless/reverse_chg_enable
+    chown system system /sys/class/power_supply/wireless/wireless_boost_en
+    chmod 0664 /sys/class/power_supply/wireless/wireless_boost_en
 RCEOF
 
 cat > "$VENDOR/etc/vintf/manifest/vendor.xiaomi.hardware.micharge.xml" <<'XMLEOF'
