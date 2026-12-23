@@ -313,6 +313,11 @@ echo   刷机完成！正在重启手机 ...
 echo   QQ 交流群: 1063292345
 echo   Flash complete! Rebooting device ...
 echo   Telegram Group: https://t.me/meizu20inf_hyper
+echo ------------------------------------------------------------
+echo   [Root 管理器] 本版内置 SukiSU Nova 管理器 (com.sukisu.nova)。
+echo   保留数据升级时，推荐卸载原有的 SU 管理器（如 BakaSU / ReSukiSU）。
+echo   [Root manager] SukiSU Nova (com.sukisu.nova) is now built in.
+echo   If you kept data, uninstalling the old SU manager (e.g. BakaSU) is recommended.
 echo ============================================================
 call :run_fb "重启设备" reboot || goto :fail
 echo.
@@ -813,6 +818,11 @@ echo "  刷机完成！正在重启手机 ..."
 echo "  QQ 交流群: 1063292345"
 echo "  Flash complete! Rebooting device ..."
 echo "  Telegram Group: https://t.me/meizu20inf_hyper"
+echo "------------------------------------------------------------"
+echo "  [Root 管理器] 本版内置 SukiSU Nova 管理器 (com.sukisu.nova)。"
+echo "  保留数据升级时，推荐卸载原有的 SU 管理器（如 BakaSU / ReSukiSU）。"
+echo "  [Root manager] SukiSU Nova (com.sukisu.nova) is now built in."
+echo "  If you kept data, uninstalling the old SU manager (e.g. BakaSU) is recommended."
 echo "============================================================"
 fastboot "\${FB_ARGS[@]}" reboot
 pause_if_tty

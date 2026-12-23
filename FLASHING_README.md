@@ -1,9 +1,9 @@
-# 魅族 20 INFINITY（m2392）HyperOS 4（OS4.0.4.0.XOBCNXM）刷机教程
+# 魅族 20 INFINITY（m2392）HyperOS 4（OS4.0.8.0.XPCCNXM）刷机教程
 
 - **适配机型**：魅族 20 INFINITY（代号 `m2392` / `meizu20Inf`）
-- **系统版本**：HyperOS 4（`OS4.0.4.0.XOBCNXM`，Android 17）
-- **内核版本**：Linux `6.18.33-android17-6-lhf1a`（内置 BakaSU + SUSFS v2.4.0 Inline Hook）
-- **版本类型**：`root-prod`（预装 BakaSU 管理器，关闭未认证早期 ADB，默认启用生产安全策略）
+- **系统版本**：HyperOS 4（`OS4.0.8.0.XPCCNXM`，Android 17）
+- **内核版本**：Linux `6.18.33-android17-6-lhf1a`（内置 SukiSU Nova + SUSFS v2.4.0 Inline Hook）
+- **版本类型**：`root-prod`（预装 SukiSU Nova 管理器，关闭未认证早期 ADB，默认启用生产安全策略）
 - **配套 Recovery**：Skyward Recovery `0.5.1`（魅族 20 INFINITY 专属适配版，兼容官方 Flyme 12 与 Linux 6.18 双内核）
 - **构建署名**：`令和为一@酷安` · GitHub: https://github.com/lhf1a
 - **QQ 交流群**：`1063292345` ｜ **Telegram**：https://t.me/meizu20inf_hyper
@@ -100,7 +100,8 @@
 
 ## 六、刷机后使用说明
 
-- **Root 与 SUSFS**：系统已内置 BakaSU + SUSFS v2.4.0 Inline Hook 并预装 BakaSU 管理器，开机后打开管理器即可查看状态与授权。
+- **Root 与 SUSFS**：系统已内置 SukiSU Nova + SUSFS v2.4.0 Inline Hook 并预装 SukiSU Nova 管理器（`com.sukisu.nova`），开机后打开管理器即可查看状态与授权。
+- **从旧版（内置 BakaSU 等）保留数据升级**：新版仅认 SukiSU Nova 管理器，原有 SU 管理器（如 BakaSU / ReSukiSU）会显示「未安装」，推荐在系统设置中将其卸载；原有的 Root 授权列表会保留。
 - **Skyward Recovery 常用入口**：
   - 解密后浏览本机文件：**主页 → 高级 → 文件管理**（或在主页搜索框输入「文件」）；
   - 查看本机与内核信息：**主页顶部设备卡片（关于本机）→ 全部参数与信息**。

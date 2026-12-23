@@ -5,6 +5,8 @@
 - **全新安装 / 双清后 SU 管理器「未安装」自愈**（新增 `fixes/m2392-su-manager-selfheal.sh` / `.rc`，随 `INCLUDE_SU_MANAGER=1` 的全部构建打包，含标准 production）：
   - 根因：SukiSU 内核只在进程孵化时（zygote `setresuid` 钩子）且 throne_tracker 已加冕 `com.sukisu.nova` 之后，才向管理器进程注入 `[ksu_driver]` supercall fd；wipedata 首启时加冕滞后于 HyperOS PreinstallApp 将 `/product/data-app` 管理器拷入 `/data/app` 并触发 packages.list 重写（内核 `pkg_observer` 随即加冕）。窗口期内打开的管理器进程没有 fd，主页持续显示「未安装」，且 fd 不会补注进已运行的进程——只能重启进程恢复。BakaSU/ReSukiSU 时代机制相同，故上版本同样存在。
   - 修复：`sys.boot_completed=1` 触发的一次性哨兵脚本（`/data/adb/.m2392_su_manager_selfheal_v1`），约 15 分钟窗口内检测「管理器进程存活但 `/proc/<pid>/fd` 无 ksu_driver」并 `am force-stop`（30 秒冷却防抖），用户下次打开即恢复「已安装」；对同源升级（保留 data）首启同样生效，之后各次开机零开销。
+- **内核 throne_tracker 加冕缓存修复**（`KernelSU/kernel/manager/throne_tracker.c`）：此前扫描到疑似管理器目录即写入 `cached_manager_apk_path`（早于签名校验），首启时若校验瞬时失败（如 PreinstallApp 拷贝中 `base.apk` inode 被锁），之后每次 `packages.list` 变化都会因「manager apk path unchanged, skip search」跳过搜索，直到重启都不加冕。现改为签名校验通过后才写入缓存。
+- **刷机提示**：卡刷 / 线刷（Windows、Linux）结束提示与刷机教程中说明本版内置 SukiSU Nova 管理器（`com.sukisu.nova`），保留数据升级时推荐卸载原有 SU 管理器（如 BakaSU / ReSukiSU）。
 - **线刷包擦除交互**（`pack_fastboot_zip.sh` / `FLASHING_README.md`）：恢复「是否清除用户数据 [y/N]」询问——首次刷入或从 Flyme/其他系统切换输入 `y`，同源 HyperOS 4 升级直接回车保留数据；Recovery 卡刷保持不自动双清，并提示跨 ROM 切换需手动 wipe userdata。
 
 ## 2026-12-22　pudding OS4.0.8.0 基线、BTF/`sched_ext` 晋升与超级小爱硬件语音唤醒
