@@ -208,15 +208,7 @@ echo [1/3] 已检测到 images\super.img，跳过解压。
 
 :super_done
 set "WIPE=%WIPE_ARG%"
-if not defined WIPE set "WIPE=y"
-if /i "%WIPE%"=="n" goto :wipe_plan_skip
-echo [提示] 刷机结束时将自动执行双清（擦除 metadata 与 userdata）；保留数据请传 --no-wipe。
-echo [INFO] Auto double-wipe is enabled at the end (erase metadata + userdata; pass --no-wipe to keep data).
-goto :wipe_plan_done
-:wipe_plan_skip
-echo [提示] 已指定 --no-wipe，刷机结束时将跳过清除用户数据。
-echo [INFO] --no-wipe specified; data wipe will be skipped at the end.
-:wipe_plan_done
+if not defined WIPE set /p "WIPE=是否清除用户数据（首次刷入或从 Flyme/其他系统切换必须输入 y）? [y/N]: "
 
 echo.
 echo 正在检测设备（支持 Bootloader Fastboot 或已开启 USB 调试的 ADB 设备）...
@@ -310,16 +302,16 @@ echo [3/3] 已跳过清除数据（保留数据升级）。
 goto :after_wipe
 
 :do_wipe_data
-echo [3/3] 正在自动执行双清（擦除 metadata 与 userdata）/ Auto double-wipe (erasing metadata + userdata) ...
+echo [3/3] 正在擦除 metadata 与 userdata / Erasing metadata and userdata ...
 call :run_fb "擦除 metadata" erase metadata || goto :fail
 call :run_fb "擦除 userdata" erase userdata || goto :fail
 
 :after_wipe
 echo.
 echo ============================================================
-echo   刷机与自动双清已完成！正在重启手机 ...
+echo   刷机完成！正在重启手机 ...
 echo   QQ 交流群: 1063292345
-echo   Flash and auto double-wipe complete! Rebooting device ...
+echo   Flash complete! Rebooting device ...
 echo   Telegram Group: https://t.me/meizu20inf_hyper
 echo ============================================================
 call :run_fb "重启设备" reboot || goto :fail
@@ -701,18 +693,8 @@ else
 fi
 
 if [ -z "\$WIPE_OPT" ]; then
-  WIPE_OPT="y"
+  read -r -p "Wipe data / userdata (REQUIRED when switching from Flyme/AOSP/other ROMs)? [y/N]: " WIPE_OPT
 fi
-case "\${WIPE_OPT}" in
-  n|N|no|NO)
-    echo "[提示] 已指定 --no-wipe，刷机结束时将跳过清除用户数据。"
-    echo "[INFO] --no-wipe specified; data wipe will be skipped at the end."
-    ;;
-  *)
-    echo "[提示] 刷机结束时将自动执行双清（擦除 metadata 与 userdata）；保留数据请传 --no-wipe。"
-    echo "[INFO] Auto double-wipe is enabled at the end (erase metadata + userdata; pass --no-wipe to keep data)."
-    ;;
-esac
 
 list_fb_devices() {
   { fastboot devices 2>/dev/null || true; } | awk 'NF >= 2 && (\$2 == "fastboot" || \$2 == "fastbootd") { print \$1 }'
@@ -815,21 +797,21 @@ fastboot "\${FB_ARGS[@]}" flash init_boot_a images/init_boot.img
 ${REC_LIN_LINE}
 fastboot "\${FB_ARGS[@]}" flash super images/super.img
 
-case "\${WIPE_OPT:-y}" in
+case "\${WIPE_OPT:-n}" in
   y|Y|yes|YES)
-    echo "[3/3] 正在自动执行双清（擦除 metadata 与 userdata）/ Auto double-wipe (erasing metadata + userdata) ..."
+    echo "[3/3] Erasing metadata and userdata ..."
     fastboot "\${FB_ARGS[@]}" erase metadata
     fastboot "\${FB_ARGS[@]}" erase userdata
     ;;
   *)
-    echo "[3/3] Skipping data wipe (--no-wipe)."
+    echo "[3/3] Skipping data wipe."
     ;;
 esac
 
 echo "============================================================"
-echo "  刷机与自动双清已完成！正在重启手机 ..."
+echo "  刷机完成！正在重启手机 ..."
 echo "  QQ 交流群: 1063292345"
-echo "  Flash and auto double-wipe complete! Rebooting device ..."
+echo "  Flash complete! Rebooting device ..."
 echo "  Telegram Group: https://t.me/meizu20inf_hyper"
 echo "============================================================"
 fastboot "\${FB_ARGS[@]}" reboot

@@ -61,9 +61,9 @@
      chmod +x flash_linux.sh && ./flash_linux.sh
      ```
      （需提前安装 `fastboot` 与 `zstd`）。
-6. **自动双清与保留数据说明**：
-   - 默认在刷机**结束时自动执行双清**（擦除 `metadata` 与 `userdata`）；
-   - 如需同源无痛升级保留用户数据，请在命令行附加 `--no-wipe` 参数运行（如 `flash_windows.bat --no-wipe` 或 `./flash_linux.sh --no-wipe`）。
+6. 脚本询问「是否清除用户数据 `[y/N]`」时：
+   - **首次刷入 / 从 Flyme 或其他系统切换**：输入 `y` 并回车（擦除 `metadata` 与 `userdata`）；
+   - **从旧版 HyperOS 4 同源升级**：直接回车（默认 `N`，保留数据）。
 7. 等待 `recovery_a` 与 `super.img` 全部刷写完毕，手机会自动重启；首次开机约需 1～3 分钟，请耐心等待。
 
 ---
