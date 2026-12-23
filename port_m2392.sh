@@ -684,6 +684,18 @@ with open(xml_path, "w", encoding="utf-8") as f:
 print(f"Registered {pkg} -> {apk_path} in removable_apk_info.xml")
 PYEOF
   fi
+
+  # First-boot self-heal for the "SU manager shows 未安装" window: the SukiSU
+  # kernel injects the [ksu_driver] supercall fd into manager processes only at
+  # process spawn, and only after throne_tracker has crowned com.sukisu.nova.
+  # On a wiped /data the crown lags behind HyperOS PreinstallApp copying this
+  # APK into /data/app; a manager launched inside that window stays "未安装"
+  # until its process restarts. Ship the one-shot self-heal hook with every
+  # manager build (production included: independent of INCLUDE_KSU_MODULES).
+  cp -f "$FIXES/m2392-su-manager-selfheal.sh" "$SYS/bin/m2392-su-manager-selfheal.sh"
+  cp -f "$FIXES/m2392-su-manager-selfheal.rc" "$SYS/etc/init/m2392-su-manager-selfheal.rc"
+  chmod 0755 "$SYS/bin/m2392-su-manager-selfheal.sh"
+  chmod 0644 "$SYS/etc/init/m2392-su-manager-selfheal.rc"
 fi
 
 # Native Google Cross-Device Services / Nearby / Quick Share / Task Handoff / App Cast
@@ -2430,6 +2442,10 @@ if [ "$INCLUDE_AMBIENT_STREAMING" = "1" ]; then
 fi
 if [ "$ENABLE_BUILTIN_PIF" = "1" ]; then
   python3 "$EROFS_CFG" set "$WORK_BUILD" product "etc/pif.json" system_file 0644
+fi
+if [ "$INCLUDE_SU_MANAGER" = "1" ]; then
+  python3 "$EROFS_CFG" set "$WORK_BUILD" system "system/bin/m2392-su-manager-selfheal.sh" system_file 0755
+  python3 "$EROFS_CFG" set "$WORK_BUILD" system "system/etc/init/m2392-su-manager-selfheal.rc" system_file 0644
 fi
 if [ "$INCLUDE_KSU_MODULES" = "1" ]; then
   python3 "$EROFS_CFG" set "$WORK_BUILD" vendor "lib64/hw/vulkan.df_proxy.so" same_process_hal_file 0644

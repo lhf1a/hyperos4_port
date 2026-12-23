@@ -1,0 +1,10 @@
+service m2392_su_manager_selfheal /system/bin/sh /system/bin/m2392-su-manager-selfheal.sh
+    class late_start
+    user root
+    group root
+    seclabel u:r:ksu:s0
+    oneshot
+    disabled
+
+on property:sys.boot_completed=1
+    start m2392_su_manager_selfheal
