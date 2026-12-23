@@ -150,15 +150,28 @@ exit /b 0
 :args_done
 echo ============================================================
 echo   魅族 20 INFINITY (m2392) Bootloader 线刷脚本
+echo   Meizu 20 INFINITY (m2392) Bootloader Fastboot Flasher
 echo   ${BUILD_LABEL}
-echo   构建署名: 令和为一 lhf1a@github
+echo ------------------------------------------------------------
+echo   制作人 / 作者: 令和为一@酷安
+echo   GitHub: https://github.com/lhf1a
+echo   QQ 交流群: 1063292345
+echo   [免费声明] 获取本刷机包完全免费！如果您向他人支付了费用，
+echo              与作者无关，且您大概率被骗了！
+echo ------------------------------------------------------------
+echo   Author: lhf1a (CoolApk: 令和为一@酷安)
+echo   GitHub: https://github.com/lhf1a
+echo   Telegram Group: https://t.me/meizu20inf_hyper
+echo   [FREE NOTICE] This ROM package is completely FREE. If you paid
+echo                 anyone for it, it has nothing to do with the author
+echo                 and you have most likely been scammed!
 echo ============================================================
 echo.
-echo [安全提示] 支持两种连接方式:
-echo            1. 手机已处于 Bootloader Fastboot 模式 (关机按 音量下 + 电源键)
-echo            2. 手机已开机或处于 Recovery 并开启 USB 调试 (ADB 模式)，
-echo               脚本将自动执行 adb reboot bootloader 重启至 Bootloader 后刷机
-echo [红线警告] 严禁在魅族 20 INFINITY (m2392) 上进入 userspace fastbootd!
+echo [安全提示 / Safety] 支持两种连接方式:
+echo   1. Bootloader Fastboot 模式 (关机按 音量下 + 电源键 / Vol- + Power)
+echo   2. 已开启 USB 调试的 ADB 模式 (自动执行 adb reboot bootloader)
+echo [红线警告 / WARNING] 严禁在 m2392 上进入 userspace fastbootd!
+echo                      NEVER enter userspace fastbootd on m2392!
 echo.
 
 if not exist "bin\Windows\fastboot.exe" goto :err_no_fastboot
@@ -195,7 +208,15 @@ echo [1/3] 已检测到 images\super.img，跳过解压。
 
 :super_done
 set "WIPE=%WIPE_ARG%"
-if not defined WIPE set /p "WIPE=是否清除用户数据（首次刷入或从 Flyme/其他系统切换必须输入 y）? [y/N]: "
+if not defined WIPE set "WIPE=y"
+if /i "%WIPE%"=="n" goto :wipe_plan_skip
+echo [提示] 刷机结束时将自动执行双清（擦除 metadata 与 userdata）；保留数据请传 --no-wipe。
+echo [INFO] Auto double-wipe is enabled at the end (erase metadata + userdata; pass --no-wipe to keep data).
+goto :wipe_plan_done
+:wipe_plan_skip
+echo [提示] 已指定 --no-wipe，刷机结束时将跳过清除用户数据。
+echo [INFO] --no-wipe specified; data wipe will be skipped at the end.
+:wipe_plan_done
 
 echo.
 echo 正在检测设备（支持 Bootloader Fastboot 或已开启 USB 调试的 ADB 设备）...
@@ -289,14 +310,17 @@ echo [3/3] 已跳过清除数据（保留数据升级）。
 goto :after_wipe
 
 :do_wipe_data
-echo [3/3] 正在擦除 metadata 与 userdata ...
+echo [3/3] 正在自动执行双清（擦除 metadata 与 userdata）/ Auto double-wipe (erasing metadata + userdata) ...
 call :run_fb "擦除 metadata" erase metadata || goto :fail
 call :run_fb "擦除 userdata" erase userdata || goto :fail
 
 :after_wipe
 echo.
 echo ============================================================
-echo   刷机完成！正在重启手机 ...
+echo   刷机与自动双清已完成！正在重启手机 ...
+echo   QQ 交流群: 1063292345
+echo   Flash and auto double-wipe complete! Rebooting device ...
+echo   Telegram Group: https://t.me/meizu20inf_hyper
 echo ============================================================
 call :run_fb "重启设备" reboot || goto :fail
 echo.
@@ -634,8 +658,22 @@ command -v fastboot >/dev/null 2>&1 || fail_exit "fastboot not found in PATH" 1
 command -v zstd >/dev/null 2>&1 || fail_exit "zstd not found in PATH" 1
 
 echo "============================================================"
+echo "  魅族 20 INFINITY (m2392) Bootloader 线刷脚本"
 echo "  Meizu 20 INFINITY (m2392) Bootloader Fastboot Flasher"
 echo "  ${BUILD_LABEL}"
+echo "------------------------------------------------------------"
+echo "  制作人 / 作者: 令和为一@酷安"
+echo "  GitHub: https://github.com/lhf1a"
+echo "  QQ 交流群: 1063292345"
+echo "  [免费声明] 获取本刷机包完全免费！如果您向他人支付了费用，"
+echo "             与作者无关，且您大概率被骗了！"
+echo "------------------------------------------------------------"
+echo "  Author: lhf1a (CoolApk: 令和为一@酷安)"
+echo "  GitHub: https://github.com/lhf1a"
+echo "  Telegram Group: https://t.me/meizu20inf_hyper"
+echo "  [FREE NOTICE] This ROM package is completely FREE. If you paid"
+echo "                anyone for it, it has nothing to do with the author"
+echo "                and you have most likely been scammed!"
 echo "============================================================"
 echo "INFO: Supports Bootloader Fastboot mode (Vol- + Power)"
 echo "      OR booted Android/Recovery with ADB enabled (auto adb reboot bootloader)."
@@ -663,8 +701,18 @@ else
 fi
 
 if [ -z "\$WIPE_OPT" ]; then
-  read -r -p "Wipe data (REQUIRED when switching from Flyme/AOSP/other ROMs)? [y/N]: " WIPE_OPT
+  WIPE_OPT="y"
 fi
+case "\${WIPE_OPT}" in
+  n|N|no|NO)
+    echo "[提示] 已指定 --no-wipe，刷机结束时将跳过清除用户数据。"
+    echo "[INFO] --no-wipe specified; data wipe will be skipped at the end."
+    ;;
+  *)
+    echo "[提示] 刷机结束时将自动执行双清（擦除 metadata 与 userdata）；保留数据请传 --no-wipe。"
+    echo "[INFO] Auto double-wipe is enabled at the end (erase metadata + userdata; pass --no-wipe to keep data)."
+    ;;
+esac
 
 list_fb_devices() {
   { fastboot devices 2>/dev/null || true; } | awk 'NF >= 2 && (\$2 == "fastboot" || \$2 == "fastbootd") { print \$1 }'
@@ -767,18 +815,23 @@ fastboot "\${FB_ARGS[@]}" flash init_boot_a images/init_boot.img
 ${REC_LIN_LINE}
 fastboot "\${FB_ARGS[@]}" flash super images/super.img
 
-case "\${WIPE_OPT:-n}" in
+case "\${WIPE_OPT:-y}" in
   y|Y|yes|YES)
-    echo "[3/3] Erasing metadata and userdata ..."
+    echo "[3/3] 正在自动执行双清（擦除 metadata 与 userdata）/ Auto double-wipe (erasing metadata + userdata) ..."
     fastboot "\${FB_ARGS[@]}" erase metadata
     fastboot "\${FB_ARGS[@]}" erase userdata
     ;;
   *)
-    echo "[3/3] Skipping data wipe."
+    echo "[3/3] Skipping data wipe (--no-wipe)."
     ;;
 esac
 
-echo "Flash complete! Rebooting device ..."
+echo "============================================================"
+echo "  刷机与自动双清已完成！正在重启手机 ..."
+echo "  QQ 交流群: 1063292345"
+echo "  Flash and auto double-wipe complete! Rebooting device ..."
+echo "  Telegram Group: https://t.me/meizu20inf_hyper"
+echo "============================================================"
 fastboot "\${FB_ARGS[@]}" reboot
 pause_if_tty
 SHEOF

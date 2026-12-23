@@ -5,7 +5,9 @@
 - **内核版本**：Linux `6.18.33-android17-6-lhf1a`（内置 BakaSU + SUSFS v2.4.0 Inline Hook）
 - **版本类型**：`root-prod`（预装 BakaSU 管理器，关闭未认证早期 ADB，默认启用生产安全策略）
 - **配套 Recovery**：Skyward Recovery `0.5.1`（魅族 20 INFINITY 专属适配版，兼容官方 Flyme 12 与 Linux 6.18 双内核）
-- **构建署名**：`令和为一 lhf1a@github`
+- **构建署名**：`令和为一@酷安` · GitHub: https://github.com/lhf1a
+- **QQ 交流群**：`1063292345` ｜ **Telegram**：https://t.me/meizu20inf_hyper
+- **免费声明**：获取本刷机包完全免费，如果您为此向他人支付了费用，均与作者无关，且您大概率被骗了。
 - **刷写槽位**：Slot A（`_a`）
 
 ---
@@ -59,9 +61,9 @@
      chmod +x flash_linux.sh && ./flash_linux.sh
      ```
      （需提前安装 `fastboot` 与 `zstd`）。
-6. 脚本询问「是否清除用户数据 `[y/N]`」时：
-   - **首次刷入 / 从 Flyme 或其他系统切换**：输入 `y` 并回车；
-   - **从旧版 HyperOS 4 同源升级**：直接回车（默认 `N`，保留数据）。
+6. **自动双清与保留数据说明**：
+   - 默认在刷机**结束时自动执行双清**（擦除 `metadata` 与 `userdata`）；
+   - 如需同源无痛升级保留用户数据，请在命令行附加 `--no-wipe` 参数运行（如 `flash_windows.bat --no-wipe` 或 `./flash_linux.sh --no-wipe`）。
 7. 等待 `recovery_a` 与 `super.img` 全部刷写完毕，手机会自动重启；首次开机约需 1～3 分钟，请耐心等待。
 
 ---

@@ -149,6 +149,19 @@ abort() {
 ui_print "============================================="
 ui_print "  Meizu 20 INFINITY (m2392)"
 ui_print "  ${BUILD_LABEL}"
+ui_print "---------------------------------------------"
+ui_print "  制作人 / 作者: 令和为一@酷安"
+ui_print "  GitHub: https://github.com/lhf1a"
+ui_print "  QQ 交流群: 1063292345"
+ui_print "  [免费声明] 获取本刷机包完全免费！如果您向他人支付了"
+ui_print "             费用，与作者无关，且您大概率被骗了！"
+ui_print "---------------------------------------------"
+ui_print "  Author: lhf1a (CoolApk: 令和为一@酷安)"
+ui_print "  GitHub: https://github.com/lhf1a"
+ui_print "  Telegram: https://t.me/meizu20inf_hyper"
+ui_print "  [FREE NOTICE] This ROM is completely FREE. If you"
+ui_print "  paid anyone for it, it has nothing to do with the"
+ui_print "  author and you have most likely been scammed!"
 ui_print "============================================="
 
 if [ -d /dev/block/bootdevice/by-name ]; then
@@ -211,10 +224,6 @@ ui_print "- Streaming super.zst chunks -> super (${SUPER_GIB} GiB, please wait) 
 
 sync
 
-# Clean caches if /data is mounted
-[ -d /data/system/package_cache ] && rm -rf /data/system/package_cache/* 2>/dev/null || true
-[ -d /data/dalvik-cache ] && rm -rf /data/dalvik-cache/* 2>/dev/null || true
-
 # Switch active slot to Slot A (index 0)
 if command -v bootctl >/dev/null 2>&1; then
   if bootctl set-active-boot-slot 0 2>/dev/null || bootctl set-active-boot-slot a 2>/dev/null; then
@@ -226,12 +235,55 @@ else
   ui_print "! Note: bootctl not found; please confirm Slot A is active in OrangeFox Reboot menu."
 fi
 
+# Auto clean caches & double-wipe (metadata + userdata) at the end
+ui_print "- Cleaning caches & attempting auto double-wipe (metadata + userdata) ..."
+[ -d /cache ] && rm -rf /cache/* 2>/dev/null || true
+[ -d /data/cache ] && rm -rf /data/cache/* 2>/dev/null || true
+[ -d /data/system/package_cache ] && rm -rf /data/system/package_cache/* 2>/dev/null || true
+[ -d /data/dalvik-cache ] && rm -rf /data/dalvik-cache/* 2>/dev/null || true
+
+sync
+for mp in /sdcard /data/media/0 /data/media /data /metadata /cache; do
+  umount -f "\$mp" 2>/dev/null || true
+done
+
+WIPE_DONE=0
+if ! grep -qE " (/data|/metadata) " /proc/mounts 2>/dev/null; then
+  if [ -e "\$BYNAME/metadata" ] && [ -e "\$BYNAME/userdata" ]; then
+    wipe_part() {
+      local node="\$1" cnt="\$2"
+      if command -v blkdiscard >/dev/null 2>&1 && blkdiscard "\$node" 2>/dev/null; then
+        return 0
+      fi
+      dd if=/dev/zero of="\$node" bs=4096 count="\$cnt" conv=notrunc 2>/dev/null
+    }
+    if wipe_part "\$BYNAME/metadata" 1024 && wipe_part "\$BYNAME/userdata" 4096; then
+      sync
+      WIPE_DONE=1
+      ui_print "- 自动双清完成 (已清理 metadata + userdata + 缓存)！"
+      ui_print "- Auto double-wipe complete (metadata + userdata + caches wiped)!"
+    fi
+  fi
+fi
+
 rm -rf "\$WORKDIR"
 
 ui_print "============================================="
-ui_print "  Flash complete! (Skyward/OrangeFox intact)"
-ui_print "  NOTE: If switching from EvolutionX / Flyme,"
-ui_print "  wipe/format Data before rebooting to system."
+if [ "\$WIPE_DONE" = "1" ]; then
+  ui_print "  刷机与自动双清完成！(Recovery 完好)"
+else
+  ui_print "  刷机完成！(因内置存储安装包正在占用 /data，仅清理了缓存)"
+  ui_print "  提示: 请重启前在 Recovery 中手动格式化 Data！"
+fi
+ui_print "  QQ 交流群: 1063292345"
+ui_print "---------------------------------------------"
+if [ "\$WIPE_DONE" = "1" ]; then
+  ui_print "  Flash & auto double-wipe complete! (Recovery intact)"
+else
+  ui_print "  Flash complete! (Caches wiped; /data busy holding ZIP)"
+  ui_print "  NOTE: Please Format Data manually before rebooting!"
+fi
+ui_print "  Telegram: https://t.me/meizu20inf_hyper"
 ui_print "============================================="
 exit 0
 UBEOF
